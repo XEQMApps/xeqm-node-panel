@@ -110,7 +110,7 @@ const T = [
   {tab: "Stream logs", h: "Stream service node logs", p: "Opens a live log.", action: "stream", rule: "exists", noAll: 1},
   {tab: "Last 100 logs", h: "Last 100 log lines", p: "Opens the most recent 100 log lines.", action: "logs100", rule: "exists", all: "Show all logs"},
   {tab: "Last 200 logs", h: "Last 200 log lines", p: "Opens the most recent 200 log lines.", action: "logs200", rule: "exists", all: "Show all logs"},
-  {tab: "Settings", h: "Settings", p: "The config file for this server, /root/xeqm/xeqm.cfg.", page: "settings"},
+  {tab: "Settings", h: "Settings", p: "The config file for this server, /root/xeqm-node-panel/xeqm.cfg.", page: "settings"},
   {tab: "SSL certificate", h: "SSL certificate", p: "The certificate that secures this panel's HTTPS address. Swap the self-signed one for a free, trusted Let's Encrypt certificate: no domain name needed.", page: "ssl"},
   {tab: "Export backup", h: "Export backup", p: "Download your nodes' keys, and a synced blockchain, to your computer. Without the keys a node cannot be moved or brought back.", page: "backup"},
   {tab: "Tools", h: "Tools", p: "Check the server.", list: [
@@ -493,7 +493,7 @@ async function loadSettings() {
   }
   const box = (sec, extra = "", buttons = "") => `<form class="bwbox" data-form="${sec}"><h3>${TITLES[sec]}</h3><div class="fields">${FORM[sec].map(f => fld(sec, f)).join("")}</div>${extra}<div class="row"><button class="btn go">Save</button>${buttons}</div><p class="bwmsg" role="status"></p></form>`;
   const ipBtn = `<button class="btn" type="button" id="detectIp">Detect public IP</button>`;
-  $("pg").innerHTML = `${modes}<p class="muted small">Saved in /root/xeqm/xeqm.cfg, which only root can read. The old file is kept as xeqm.cfg.bak.</p><div class="bwgrid">
+  $("pg").innerHTML = `${modes}<p class="muted small">Saved in /root/xeqm-node-panel/xeqm.cfg, which only root can read. The old file is kept as xeqm.cfg.bak.</p><div class="bwgrid">
     ${box("server", "", ipBtn)}
     ${imageBox()}
     ${box("backup")}

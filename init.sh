@@ -4,13 +4,14 @@
 #   sudo ./init.sh               set up or update
 #   sudo ./init.sh --new-login   start the first-time setup again: new setup code, old login removed, everyone logged out
 #
-# What it does: installs Docker and Apache, creates /root/xeqm (config, 12 node slots, logs, backups),
+# What it does: installs Docker and Apache, sets up this folder for data (config, 12 node slots, logs, backups;
+# all in .gitignore, so git pull never touches them),
 # finds the public IP, pulls the node image, sets up HTTPS with a first-time setup code,
 # opens the firewall and starts the panel. It never touches node keys or data that already exist.
 set -euo pipefail
 
 PANEL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT=/root/xeqm
+ROOT="$PANEL_DIR"   # code and data live in one folder: the git clone, /root/xeqm-node-panel
 LOGIN_FILE="$ROOT/panel-login.txt"
 CERT_DIR=/etc/ssl/xeqm-panel
 NEW_LOGIN=0
@@ -41,8 +42,11 @@ APT=(apt-get -o DPkg::Lock::Timeout=900)
 "${APT[@]}" install -y -qq docker.io apache2 apache2-utils openssl rsync ufw python3 ca-certificates curl fail2ban >/dev/null
 systemctl enable --now docker >/dev/null
 
-say "Creating $ROOT"
-install -d -m 700 "$ROOT"
+say "Setting up $ROOT"
+install -d -m 700 "$ROOT"   # root only: node keys live here
+if [[ -f /root/xeqm/xeqm.cfg && "$ROOT" != /root/xeqm ]]; then
+  warn "Found data from an older version in /root/xeqm. This version keeps everything in $ROOT and does not use /root/xeqm."
+fi
 ip=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src") print $(i+1)}')
 if [[ -z "$ip" ]] || [[ "$ip" =~ ^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.|127\.) ]]; then
   ip=$(curl -4 -fsS --max-time 10 https://api.ipify.org || true)

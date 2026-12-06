@@ -3,3 +3,15 @@
 /tests
 __pycache__/
 *.pyc
+
+# Server data: the panel keeps it in its own folder (the git clone). Never commit it.
+/nodes/
+/backups/
+/logs/
+/xeqm.cfg
+/xeqm.cfg.bak
+/panel-login.txt
+/sessions.json
+/setup-code.txt
+/*.tmp
+/install.log

@@ -4,7 +4,8 @@
 Python 3 standard library only. Runs as root under systemd and listens on
 127.0.0.1:8088. Apache sits in front of it and handles HTTPS and login.
 
-Layout (XEQM_ROOT, default /root/xeqm):
+Layout: everything lives in the panel's own folder (/root/xeqm-node-panel, the git clone; XEQM_ROOT overrides it).
+The data below is in .gitignore, so git pull never touches it:
   xeqm.cfg                 the only config file (mode 600)
   nodes/snNN/data/         node data folder, mounted as /data in container snNN
   backups/keys/<stamp>/    dated key backups (made daily, before a purge, on export, or imported)
@@ -40,7 +41,7 @@ import urllib.request
 import uuid
 from pathlib import Path
 
-ROOT = Path(os.environ.get("XEQM_ROOT", "/root/xeqm"))
+ROOT = Path(os.environ.get("XEQM_ROOT") or Path(__file__).resolve().parents[1])   # the panel folder itself
 CFG = ROOT / "xeqm.cfg"
 NODES = ROOT / "nodes"
 LOGS = ROOT / "logs"
@@ -1825,14 +1826,14 @@ def server_action(action, params, confirm):
 HELP_TEXT = """XEQM Node Panel
 
 Slots     sn01 to sn12. Node n uses ports P2P 9100+10n, admin RPC 9101+10n (this server only), quorumnet 9102+10n.
-Data      /root/xeqm/nodes/snNN/data   (key_ed25519 and key_bls are the node's identity)
-Config    /root/xeqm/xeqm.cfg          (edit in Server > Settings)
-Backups   /root/xeqm/backups/keys/<time>/snNN
+Data      /root/xeqm-node-panel/nodes/snNN/data   (key_ed25519 and key_bls are the node's identity)
+Config    /root/xeqm-node-panel/xeqm.cfg (edit in Server > Settings)
+Backups   /root/xeqm-node-panel/backups/keys/<time>/snNN
           Export keys and the blockchain in Server > Export backup. Bring them back in Set up > Import backup.
-Logs      /root/xeqm/logs/
+Logs      /root/xeqm-node-panel/logs/
 
-Update    cd /root/xeqm/panel && git pull && ./init.sh
-Login     /root/xeqm/panel-login.txt   (forgot it? sudo ./init.sh --new-login gives a new setup code)
+Update    cd /root/xeqm-node-panel && git pull && ./init.sh
+Login     /root/xeqm-node-panel/panel-login.txt (forgot it? sudo ./init.sh --new-login gives a new setup code)
 
 Never run the same keys on two servers at once."""
 

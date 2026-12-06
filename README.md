@@ -2,16 +2,27 @@
 
 A web control panel for running up to 12 XEQM service nodes on one Ubuntu 24.04 server.
 
+<p>
+  <img src="docs/panel-setup.png" alt="Set up page: master and 12 synced nodes" width="49%">
+  <img src="docs/panel-keys.png" alt="Keys list with a Copy button for each registration command" width="49%">
+</p>
+
 ## Install
 
+Log in to the server over SSH as root, then run:
+
 ```
-git clone https://github.com/XEQMApps/xeqm-node-panel.git /root/xeqm/panel
-sudo /root/xeqm/panel/init.sh
+cd /root
+git clone https://github.com/XEQMApps/xeqm-node-panel.git
+cd xeqm-node-panel
+./init.sh
 ```
 
-To run it again later from anywhere (for example from `/root`): `sudo /root/xeqm/panel/init.sh`.
+`init.sh` installs Docker and Apache, sets up the folder for node data, finds the server's public IP, pulls the node image, sets up HTTPS, opens the firewall and starts the panel. At the end it prints the panel address and a setup code (five words, also saved in `/root/xeqm-setup-code.txt`).
 
-`init.sh` installs Docker and Apache, creates `/root/xeqm`, finds the server's public IP, pulls the node image, sets up HTTPS, opens the firewall and starts the panel. At the end it prints the address and a setup code (five words, also saved in `/root/xeqm-setup-code.txt`). Open the address, enter the setup code, and choose your user name and password. The code works once.
+Open the address in your browser, accept the certificate warning (the certificate is self-signed until you add a free one in **Server > SSL certificate**), enter the setup code, and choose your user name and password. The code works once.
+
+Everything lives in `/root/xeqm-node-panel`: the panel code and, next to it, the node data, keys, config, backups and logs. The data is in `.gitignore`, so `git pull` never touches it. **Do not delete or re-clone this folder**: it holds your node keys. Export a backup first.
 
 Then open the panel and:
 
@@ -27,8 +38,9 @@ A node's identity is two small files, `key_ed25519` and `key_bls`. **Export back
 
 **Master** is a parked node that is not a service node. It is the only one that syncs from the network; sn01–sn12 copy master's chain when they are created (or with **Control > Sync with master**), so they never sync from zero and never pin the CPU together. For a migration there is one chain to move: **Server > Export backup > Export blockchain** packs master's chain into a file, and **Set up > Import backup > Upload blockchain** puts it into master on the new server.
 
-To update: `cd /root/xeqm/panel && git pull && sudo ./init.sh`. Running it again never touches node keys or data.
-**Panel login:** the address shows only a login box until you log in. Change the user name or password in **Server > Settings > Panel login**; the password is stored only as a hash. Forgot it? `sudo ./init.sh --new-login` removes the login, logs out every session and prints a new setup code.
+**Update:** `cd /root/xeqm-node-panel && git pull && ./init.sh`. Running it again never touches node keys or data.
+
+**Panel login:** the address shows only a login box until you log in. Change the user name or password in **Server > Settings > Panel login**; the password is stored only as a hash. Forgot it? `/root/xeqm-node-panel/init.sh --new-login` removes the login, logs out every session and prints a new setup code.
 
 **Login protection:** 3 wrong passwords within 10 minutes lock that IP out of the login for 1 minute. As a backstop, fail2ban blocks an IP that fails 20 times within 10 minutes from the panel for 10 minutes. SSH is not affected. To lift a fail2ban block early: `sudo fail2ban-client set xeqm-panel unbanip <IP>`.
 
@@ -36,10 +48,10 @@ To update: `cd /root/xeqm/panel && git pull && sudo ./init.sh`. Running it again
 
 | Path | What |
 |---|---|
-| `/root/xeqm/xeqm.cfg` | The only config file (mode 600) |
-| `/root/xeqm/nodes/snNN/data/` | Node data. `key_ed25519` and `key_bls` are the node's identity |
-| `/root/xeqm/backups/keys/` | Dated key backups: daily, before a purge, exported and imported |
-| `/root/xeqm/logs/` | Panel and action logs, saved node logs |
+| `/root/xeqm-node-panel/xeqm.cfg` | The only config file (mode 600) |
+| `/root/xeqm-node-panel/nodes/snNN/data/` | Node data. `key_ed25519` and `key_bls` are the node's identity |
+| `/root/xeqm-node-panel/backups/keys/` | Dated key backups: daily, before a purge, exported and imported |
+| `/root/xeqm-node-panel/logs/` | Panel and action logs, saved node logs |
 
 Node *n* (`snNN`) uses P2P port `9100+10n`, admin RPC `9101+10n` (local only) and quorumnet `9102+10n`.
 

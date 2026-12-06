@@ -471,7 +471,7 @@ const FORM = {
   server: [["name", "Node ID", "Name of this server in reports and Telegram, like xsn01"], ["wallet_id", "Wallet address", "Your XEQM address. Used for new registrations"], ["public_ip", "Public IP", "Found during setup. Takes effect when a container is created again"]],
   backup: [["keep", "Backups to keep", "Automatic key backups kept on this server. Imported backups stay until you delete them"]],
   telegram: [["token", "Bot token", "From @BotFather"], ["chat_id", "Chat ID", "The chat or group that gets the messages"], ["daily_status", "Daily status", "A time like 12:00, or off"], ["status_every", "Frequent status", "Minutes between messages, 0 for off"], ["alerts", "Alerts", "yes or no: node restarted, backup failed, node down"]],
-  schedule: [["health_check", "Health check", "Minutes. A node that stops answering twice is restarted. 0 for off"], ["key_backup", "Daily key backup", "A time like 03:00, or off"], ["restart_all", "Restart all nodes", "Every so many hours. 0 for off (recommended)"]],
+  schedule: [["health_check", "Health check", "Minutes between checks. A node that stops answering is restarted. 0 for off"], ["health_fails", "Failed checks before restart", "1 restarts on the first failed check (like the old cron job); 2 waits for a second one"], ["key_backup", "Daily key backup", "A time like 03:00, or off"], ["restart_all", "Restart all nodes", "Hours, at fixed times like cron: 12 = 00:00 and 12:00 server time. Running nodes only. 0 for off"]],
   scrape: [["explorer", "Explorer", "The XEQM explorer address"], ["extra_pubkeys", "Other nodes", "Public keys of nodes on your other servers, separated by spaces"], ["free_slots", "Free slots", "Report numbers to show as FREE"]]};
 const TITLES = {server: "This server", backup: "Key backups", telegram: "Telegram", schedule: "Schedule", scrape: "Scrape"};
 let view = "form";
@@ -504,7 +504,7 @@ async function loadSettings() {
       <p class="small muted">The user name and password for this panel. The password is stored only as a hash. Changing it logs out every other browser; this one stays logged in.</p>
       <div class="fields"><div class="fld"><label for="pwUser">User name</label><input type="text" id="pwUser" value="${esc(S.login_user || "")}" autocomplete="username" spellcheck="false"></div>
         <div class="fld"><label for="pwCur">Current password</label><input type="password" id="pwCur" autocomplete="current-password"></div>
-        <div class="fld"><label for="pwNew">New password</label><input type="password" id="pwNew" autocomplete="new-password" placeholder="at least 12 characters"></div>
+        <div class="fld"><label for="pwNew">New password</label><input type="password" id="pwNew" autocomplete="new-password" placeholder="at least 16 characters"></div>
         <div class="fld"><label for="pwNew2">New password again</label><input type="password" id="pwNew2" autocomplete="new-password"></div></div>
       <div class="row"><button class="btn go">Change login</button><button class="btn bad" type="button" id="pwAll">Log out everywhere</button></div><p class="bwmsg" id="pwMsg" role="status"></p></form>
     <div class="bwbox"><h3>SSH login keys</h3><div id="sshList" class="muted small">Loading…</div>
@@ -512,7 +512,7 @@ async function loadSettings() {
   wireImageBox();
   $("pwForm").onsubmit = async e => { e.preventDefault(); const say = (c, t) => { $("pwMsg").className = "bwmsg " + c; $("pwMsg").textContent = t; };
     if (!$("pwCur").value) return say("bad", "Enter your current password.");
-    if ($("pwNew").value.length < 12) return say("bad", "The new password must be at least 12 characters.");
+    if ($("pwNew").value.length < 16) return say("bad", "The new password must be at least 16 characters.");
     if ($("pwNew").value !== $("pwNew2").value) return say("bad", "The two new passwords are not the same.");
     try { const r = await api("/api/password", {current: $("pwCur").value, user: $("pwUser").value.trim(), password: $("pwNew").value});
       ["pwCur", "pwNew", "pwNew2"].forEach(i => $(i).value = ""); S.login_user = r.user; $("pwUser").value = r.user;
@@ -768,9 +768,8 @@ async function loadSSL() {
 
 /* ---------------------------------------------------------------- tip the developer */
 /* The panel never sends coins and never holds wallet keys: this page only shows the address and a command to paste
-   into your own wallet. TIP.test marks a made-up address for testing. It has 0s in it, which an XEQM address never
-   has, so a wallet refuses it. Replace it with the real address (and set test to false) before release. */
-const TIP = {address: "XEQMTestTipAddress000NotReal000DoNotSend000ReplaceBeforeRelease0000000000000000000000000", test: true, amounts: [50, 100, 250, 500]};
+   into your own wallet. TIP.test shows a "test address" warning; keep it false for the real address. */
+const TIP = {address: "XEQMNnbLP4AhmgjZsREnbPV3ySnZQL4Gw5AvwXN97hJNNaX8Ja7fjxm7kERN4kn6kNGR6kw6ReDDSS9TzuqwRGTE6rq5Hkkvhz", test: false, amounts: [50, 100, 250, 500]};
 function copyText(text, what) {
   const done = () => toast(`Copied ${what}`), fail = () => toast("Copy is not allowed here. Select the text and press Ctrl+C.");
   if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(text).then(done, fail); else fail();

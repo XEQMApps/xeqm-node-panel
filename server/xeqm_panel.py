@@ -104,8 +104,9 @@ SCHEMA = {
     },
     "schedule": {
         "health_check": ("10", r"\d{1,4}", "minutes, 0 for off"),
+        "health_fails": ("1", r"[1-5]", "1 to 5"),
         "key_backup": ("03:00", f"(off|{HHMM})", "off or a time like 03:00"),
-        "restart_all": ("0", r"\d{1,3}", "hours, 0 for off"),
+        "restart_all": ("12", r"(0|[1-9]|1\d|2[0-4])", "hours from 1 to 24, 0 for off"),
     },
     "scrape": {
         "explorer": ("https://explorer.xeqmlabs.com", r"https://[A-Za-z0-9.-]+(:\d+)?", "an https address"),
@@ -2253,7 +2254,7 @@ def scheduler():
                         fails.pop(n, None)
                         continue
                     fails[n] = fails.get(n, 0) + 1
-                    if fails[n] >= 2:   # no answer on two checks in a row
+                    if fails[n] >= int(p["schedule"]["health_fails"] or 1):   # no answer on this many checks in a row
                         fails.pop(n, None)
                         with open(LOGS / f"{name(n)}-{now_stamp()}.log", "w") as f:
                             subprocess.run(["docker", "logs", "--tail", "1000", name(n)], stdout=f, stderr=subprocess.STDOUT, timeout=60)
@@ -2261,9 +2262,12 @@ def scheduler():
                         log_line("actions.log", f"health check restarted {name(n)}")
                         alert(f"{name(n)} stopped answering and was restarted.")
 
+            # Like cron "0 */N * * *": at fixed clock times (12 = 00:00 and 12:00), so a panel restart does not
+            # move it. If an action is running on the hour, it still happens within the first 10 minutes.
             ra = int(p["schedule"]["restart_all"] or 0)
-            if ra and idle and time.time() - last.setdefault("restart_all", time.time()) >= ra * 3600:
-                last["restart_all"] = time.time()
+            slot = now.strftime("%Y-%m-%d %H")
+            if ra and idle and now.hour % ra == 0 and now.minute < 10 and last.get("restart_all") != slot:
+                last["restart_all"] = slot
                 for n in SLOTS:
                     if (docker_states() or {}).get(name(n), {}).get("state") == "running":
                         subprocess.run(["docker", "restart", name(n)], capture_output=True, timeout=180)
@@ -2356,7 +2360,7 @@ def auth_log(msg):
 
 SCRYPT_N, SCRYPT_R, SCRYPT_P = 2 ** 14, 8, 1
 USER_RE = re.compile(r"[A-Za-z0-9._-]{3,32}")
-PASS_MIN = 12
+PASS_MIN = 16
 
 
 def hash_password(password):
@@ -2859,7 +2863,7 @@ def main():
     if a.set_login:
         pw = sys.stdin.readline().strip()
         if not USER_RE.fullmatch(a.set_login) or len(pw) < PASS_MIN:
-            sys.exit("A user name of 3 to 32 letters or numbers, and a password of at least 12 characters, are needed.")
+            sys.exit(f"A user name of 3 to 32 letters or numbers, and a password of at least {PASS_MIN} characters, are needed.")
         write_login(a.set_login, pw)
         SESSIONS_FILE.unlink(missing_ok=True)
         return

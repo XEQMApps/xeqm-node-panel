@@ -4,6 +4,23 @@ A web control panel for running up to 12 XEQM service nodes on one Ubuntu 24.04 
 
 ## Install
 
+### Easy: when you create a VPS (no SSH)
+
+Recommended VPS: Ubuntu 24.04, 6 vCPU, 12 GB RAM, 200 GB SSD (runs 12 nodes).
+
+1. When creating the server, paste this into your provider's **User data** box (also called "Cloud-init" or "Startup script"). Change the setup code to words of your own (12+ characters).
+
+   ```bash
+   #!/bin/bash
+   export XEQM_SETUP_CODE="change-these-words"
+   curl -fsSL https://raw.githubusercontent.com/XEQMApps/xeqm-node-panel/main/install.sh | bash
+   ```
+
+2. If your provider has its own firewall, allow TCP 22, 80, 443 and 9110-9230.
+3. After about 5 minutes, open `https://<server IP>`, enter the setup code, then choose a user name and password. The code works once, within 24 hours.
+
+### Manual: over SSH
+
 ```
 git clone https://github.com/XEQMApps/xeqm-node-panel.git /root/xeqm/panel
 cd /root/xeqm/panel

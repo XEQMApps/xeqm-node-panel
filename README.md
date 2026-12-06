@@ -4,30 +4,14 @@ A web control panel for running up to 12 XEQM service nodes on one Ubuntu 24.04 
 
 ## Install
 
-### Easy: when you create a VPS (no SSH)
-
-Recommended VPS: Ubuntu 24.04, 6 vCPU, 12 GB RAM, 200 GB SSD (runs 12 nodes).
-
-1. When creating the server, paste this into your provider's **User data** box (also called "Cloud-init" or "Startup script"). Change the setup code to words of your own (12+ characters).
-
-   ```bash
-   #!/bin/bash
-   export XEQM_SETUP_CODE="change-these-words"
-   curl -fsSL https://raw.githubusercontent.com/XEQMApps/xeqm-node-panel/main/install.sh | bash
-   ```
-
-2. If your provider has its own firewall, allow TCP 22, 80, 443 and 9110-9230.
-3. After about 5 minutes, open `https://<server IP>`, enter the setup code, then choose a user name and password. The code works once, within 24 hours.
-
-### Manual: over SSH
-
 ```
 git clone https://github.com/XEQMApps/xeqm-node-panel.git /root/xeqm/panel
-cd /root/xeqm/panel
-sudo ./init.sh
+sudo /root/xeqm/panel/init.sh
 ```
 
-`init.sh` installs Docker and Apache, creates `/root/xeqm`, finds the server's public IP, pulls the node image, sets up HTTPS with a login, opens the firewall and starts the panel. At the end it prints the address, user name and password. The login is also saved in `/root/xeqm/panel-login.txt`.
+To run it again later from anywhere (for example from `/root`): `sudo /root/xeqm/panel/init.sh`.
+
+`init.sh` installs Docker and Apache, creates `/root/xeqm`, finds the server's public IP, pulls the node image, sets up HTTPS, opens the firewall and starts the panel. At the end it prints the address and a setup code (five words, also saved in `/root/xeqm-setup-code.txt`). Open the address, enter the setup code, and choose your user name and password. The code works once.
 
 Then open the panel and:
 
@@ -44,9 +28,9 @@ A node's identity is two small files, `key_ed25519` and `key_bls`. **Export back
 **Master** is a parked node that is not a service node. It is the only one that syncs from the network; sn01–sn12 copy master's chain when they are created (or with **Control > Sync with master**), so they never sync from zero and never pin the CPU together. For a migration there is one chain to move: **Server > Export backup > Export blockchain** packs master's chain into a file, and **Set up > Import backup > Upload blockchain** puts it into master on the new server.
 
 To update: `cd /root/xeqm/panel && git pull && sudo ./init.sh`. Running it again never touches node keys or data.
-**Panel login:** the address shows only a login box until you log in. Change the user name or password in **Server > Settings > Panel login**; the password is stored only as a hash. Forgot it? `sudo ./init.sh --new-login` prints a new one and logs out every session.
+**Panel login:** the address shows only a login box until you log in. Change the user name or password in **Server > Settings > Panel login**; the password is stored only as a hash. Forgot it? `sudo ./init.sh --new-login` removes the login, logs out every session and prints a new setup code.
 
-**Login protection:** 3 wrong passwords within 10 minutes block that IP from the panel for 1 minute (fail2ban). SSH is not affected. To lift a block early: `sudo fail2ban-client set apache-auth unbanip <IP>`.
+**Login protection:** 3 wrong passwords within 10 minutes lock that IP out of the login for 1 minute. As a backstop, fail2ban blocks an IP that fails 20 times within 10 minutes from the panel for 10 minutes. SSH is not affected. To lift a fail2ban block early: `sudo fail2ban-client set xeqm-panel unbanip <IP>`.
 
 ## Where things are
 

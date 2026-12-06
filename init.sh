@@ -2,10 +2,10 @@
 # XEQM Node Panel: one-time server setup. Safe to run again (that is also how you update).
 #
 #   sudo ./init.sh               set up or update
-#   sudo ./init.sh --new-login   also make a new panel password (and log out every session)
+#   sudo ./init.sh --new-login   start the first-time setup again: new setup code, old login removed, everyone logged out
 #
 # What it does: installs Docker and Apache, creates /root/xeqm (config, 12 node slots, logs, backups),
-# finds the public IP, pulls the node image, sets up HTTPS with a login,
+# finds the public IP, pulls the node image, sets up HTTPS with a first-time setup code,
 # opens the firewall and starts the panel. It never touches node keys or data that already exist.
 set -euo pipefail
 
@@ -57,19 +57,24 @@ say "Pulling the node image ($image)"
 docker pull "$image" || warn "Could not pull $image now. Use Tools > Update node image in the panel later."
 
 say "Panel login"
-# The password is stored only as a hash. A new one is shown once, at the end of this run; change it in Server > Settings.
-pass=""
-if [[ $NEW_LOGIN -eq 1 || ! -f "$LOGIN_FILE" ]]; then
-  user=$(sed -n 's/^user=//p' "$LOGIN_FILE" 2>/dev/null || true); user=${user:-xeqmnode}
-  pass=$(openssl rand -hex 12)
-  printf '%s\n' "$pass" | XEQM_ROOT="$ROOT" python3 "$PANEL_DIR/server/xeqm_panel.py" --set-login "$user" || die "Could not save the login."
-  echo "Made a new password. Every open session is logged out."
+# First-time setup: the browser asks for a setup code, then the owner chooses a user name and password (stored only as
+# a hash). The code is the one in XEQM_SETUP_CODE (from the VPS "User data" box) or five words made up here, which are
+# shown at the end and saved in /root/xeqm-setup-code.txt. It works once, until it is used. --new-login starts over.
+code=""; setup=0; user=""
+waiting=0; [[ -f "$ROOT/setup-code.txt" ]] && waiting=1   # a setup code that has not been used yet
+if [[ $NEW_LOGIN -eq 1 || ( ! -f "$LOGIN_FILE" && ( -n "${XEQM_SETUP_CODE:-}" || $waiting -eq 0 ) ) ]]; then
+  code=$(XEQM_ROOT="$ROOT" python3 "$PANEL_DIR/server/xeqm_panel.py" --new-setup) || die "Could not make a setup code."
+  setup=1
+  echo "Made a new setup code. Any old login is removed and every open session is logged out."
+elif [[ ! -f "$LOGIN_FILE" ]]; then
+  setup=1
+  echo "A setup code is still waiting to be used (see /root/xeqm-setup-code.txt). Lost it? sudo ./init.sh --new-login"
 else
   XEQM_ROOT="$ROOT" python3 "$PANEL_DIR/server/xeqm_panel.py" --hash-login   # older versions kept the password in plain text
+  chmod 600 "$LOGIN_FILE"
+  user=$(sed -n 's/^user=//p' "$LOGIN_FILE")
+  [[ -n "$user" ]] || die "$LOGIN_FILE has no user= line. Start setup again: sudo ./init.sh --new-login"
 fi
-chmod 600 "$LOGIN_FILE"
-user=$(sed -n 's/^user=//p' "$LOGIN_FILE")
-[[ -n "$user" ]] || die "$LOGIN_FILE has no user= line. Make a new login: sudo ./init.sh --new-login"
 rm -f /etc/apache2/xeqm-panel.htpasswd   # older versions logged in through Apache; the panel has its own login page now
 
 say "HTTPS certificate"
@@ -225,9 +230,16 @@ cat <<EOF
 $(printf '\033[1;32m')XEQM Node Panel is ready.$(printf '\033[0m')
 
   Open      https://$cfg_ip
-  User      $user
-  Password  ${pass:-the one you set (not shown; it is stored only as a hash)}
-$( [[ -n "$pass" ]] && echo "  Write it down now: it is not shown again. Change it in Server > Settings." || echo "  Forgot it? Make a new one:  sudo ./init.sh --new-login" )
+$(if [[ $setup -eq 1 ]]; then
+  if [[ -n "$code" ]]; then echo "  Setup code  $code"; echo "              (also in /root/xeqm-setup-code.txt)"
+  elif [[ -n "${XEQM_SETUP_CODE:-}" ]]; then echo "  Setup code  the one you put in User data"
+  else echo "  Setup code  in /root/xeqm-setup-code.txt"; fi
+  echo "  Enter the setup code, then choose your user name and password."
+  echo "  The code works once. Lost it? sudo ./init.sh --new-login"
+else
+  echo "  User      $user"
+  echo "  Password  the one you chose (stored only as a hash). Forgot it? sudo ./init.sh --new-login"
+fi)
 
 The browser warns about the certificate the first time, because it is made by this server.
 Choose to continue. Then in the panel:

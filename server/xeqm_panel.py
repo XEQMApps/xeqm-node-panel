@@ -1832,7 +1832,7 @@ Backups   /root/xeqm/backups/keys/<time>/snNN
 Logs      /root/xeqm/logs/
 
 Update    cd /root/xeqm/panel && git pull && ./init.sh
-Login     /root/xeqm/panel-login.txt   (run ./init.sh --new-login for a new password)
+Login     /root/xeqm/panel-login.txt   (forgot it? sudo ./init.sh --new-login gives a new setup code)
 
 Never run the same keys on two servers at once."""
 
@@ -2305,7 +2305,7 @@ def status_message():
 # --------------------------------------------------------------------------- login
 # The panel has its own login page: a plain box with a user name and password, and nothing else, so a visitor cannot
 # tell what the server is. Nothing of the panel (page, scripts, data) is sent before a good login. The login is the
-# one in panel-login.txt (made by init.sh). A good login gets a random session cookie (HttpOnly, Secure,
+# one in panel-login.txt (chosen in the first-time setup below). A good login gets a random session cookie (HttpOnly, Secure,
 # SameSite=Strict) for 12 hours; only its hash is kept, in sessions.json, so a panel restart does not log you out.
 # Three wrong passwords within 10 minutes lock that IP out for 1 minute. Every failure goes to the auth log, which
 # fail2ban watches as a backstop against hammering (20 tries in 10 minutes block the IP at the firewall).
@@ -2530,6 +2530,162 @@ LOGIN_JS = b"""document.getElementById("f").onsubmit = async e => {
 """
 
 
+# --------------------------------------------------------------------------- first-time setup
+# Like a WordPress install, but claimed with a setup code: until someone enters the right code, the address shows a
+# plain box asking for the code, a user name and a password. init.sh makes the code (five words) or takes the one
+# given in XEQM_SETUP_CODE (from the VPS "User data" box). The panel keeps only its hash, in setup-code.txt, until it
+# is used. A made-up code is also left in /root/xeqm-setup-code.txt (root only) so the owner can find it.
+# Wrong codes count toward the same lockout as wrong passwords, and after 30 wrong codes in all the code stops working
+# (run init.sh --new-login for a new one). The right code saves the login, deletes the code and logs the visitor in.
+
+SETUP_FILE = ROOT / "setup-code.txt"
+SETUP_NOTE = Path("/root/xeqm-setup-code.txt")   # a made-up code, in plain text for root to find; gone after setup
+SETUP_MIN = 12
+SETUP_MAX_FAILS = 30
+setup_fails = [0]
+SETUP_WORDS = """
+able acid acorn actor adapt agent alarm album alert alien alley amber angle ankle apple april apron arena arrow
+aspen atlas attic audio autumn award bacon badge bagel baker bamboo banjo barn basil basin beach beam bean bear
+beaver bell belt bench berry bike bird blade blank blaze blend bloom board boat bolt bone bonus book boot brain
+brave bread brick bridge brook brush bucket buddy bunny butter cabin cable cactus camel camera candle canoe canvas
+cargo carpet carrot castle cedar chair chalk charm cheese cherry chess chief chip cider cinema circle city clay
+clever cliff clock cloud clover coach coast cobra cocoa comet copper coral cotton couch crane crayon cream crown
+cube cupid curve daisy dance delta denim desk diary dinner disco dock dolphin donut dragon dream drift drum eagle
+earth easel echo elbow ember empty engine fable falcon fancy farm feather fence ferry fiber field finch fire flag
+flame flute focus forest fossil fox frost fruit galaxy garden gecko giant ginger glass globe glove goat gold grape
+grass gravel guitar hammer harbor hazel heart hello helmet honey hotel humble igloo island ivory jacket jaguar jelly
+jewel jungle kayak kettle kitten koala ladder lake lemon lens lily lime lion lizard lobster lotus lunar magnet mango
+maple marble meadow melon mint mirror moon motor mount muffin music needle nest noble north nutmeg ocean olive onion
+orbit otter owl paddle panda paper parrot peach pearl pencil pepper piano pilot pine planet plum polar pony poppy
+potato prism pumpkin puzzle quartz quiet rabbit radar radio rain raven river robin rocket rose ruby saddle salmon
+sand silver sketch snow solar spark spider spoon spring squid star stone storm sugar summer sunny swan table tiger
+toast tomato topaz tower train tulip turtle umbrella valley velvet violet walnut whale willow window winter wolf
+yellow zebra
+""".split()
+
+
+def drop_setup_note():
+    try:
+        SETUP_NOTE.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def setup_norm(code):
+    """Case, spaces and separators do not matter: "Blue River" and "blue-river" are the same code."""
+    return "-".join(re.findall(r"[a-z0-9]+", code.lower()))
+
+
+def setup_record():
+    try:
+        t = SETUP_FILE.read_text()
+    except OSError:
+        return None
+    h = re.search(r"^hash=(\S+)$", t, re.M)
+    return {"hash": h.group(1)} if h else None
+
+
+def setup_pending():
+    return setup_record() is not None
+
+
+def new_setup_code(given):
+    """Save a new setup code (hash only) until it is used, remove the current login and log out every session.
+    Returns the code when it was made up here, or "" when it was given."""
+    code = setup_norm(given) if given else "-".join(secrets.choice(SETUP_WORDS) for _ in range(5))
+    if len(code) < SETUP_MIN:
+        raise UserError(f"The setup code must be at least {SETUP_MIN} characters.")
+    old = os.umask(0o077)
+    try:
+        tmp = SETUP_FILE.with_suffix(".tmp")
+        tmp.write_text(f"hash={hash_password(code)}\n")
+        os.chmod(tmp, 0o600)
+        tmp.replace(SETUP_FILE)
+    finally:
+        os.umask(old)
+    drop_setup_note()
+    if not given:
+        old = os.umask(0o077)
+        try:
+            SETUP_NOTE.write_text(f"XEQM Node Panel setup code: {code}\n"
+                                  f"Open https://<this server's IP>, enter it, then choose your user name and password.\n"
+                                  f"It works once. This file is deleted after setup.\n")
+            os.chmod(SETUP_NOTE, 0o600)
+        except OSError:
+            pass
+        finally:
+            os.umask(old)
+    LOGIN_FILE.unlink(missing_ok=True)
+    SESSIONS_FILE.unlink(missing_ok=True)
+    return "" if given else code
+
+
+def try_setup(ip, code, user, password):
+    """Claim the panel with the setup code. Returns a new session token, or raises UserError."""
+    user = user.strip()
+    if not USER_RE.fullmatch(user):
+        raise UserError("User name: 3 to 32 letters, numbers, dots, dashes or underscores.")
+    if len(password) < PASS_MIN or len(password) > 200:
+        raise UserError(f"The password must be at least {PASS_MIN} characters.")
+    rec = setup_record()
+    if not rec:
+        raise UserError("Setup has ended. Reload the page.")
+    try:
+        guarded(ip, lambda: check_hash(setup_norm(code), rec["hash"]))
+    except UserError as e:
+        if "Wrong" in str(e):
+            setup_fails[0] += 1
+            if setup_fails[0] >= SETUP_MAX_FAILS:
+                SETUP_FILE.unlink(missing_ok=True)
+                drop_setup_note()
+                auth_log(f"setup code voided after {SETUP_MAX_FAILS} wrong tries")
+                log_line("actions.log", "setup code voided after too many wrong tries; run init.sh --new-login")
+        raise UserError("Wrong setup code." if "Wrong" in str(e) else str(e))
+    with auth_lock:
+        if not SETUP_FILE.exists():   # someone else finished setup a moment ago
+            raise UserError("Setup has ended. Reload the page.")
+        write_login(user, password)
+        SETUP_FILE.unlink(missing_ok=True)
+        drop_setup_note()
+        sessions.clear()
+        token = secrets.token_urlsafe(32)
+        sessions[_hash(token)] = time.time() + SESSION_SECONDS
+        save_sessions()
+    setup_fails[0] = 0
+    auth_log(f"setup done from {ip}")
+    log_line("actions.log", f"first-time setup done: panel login {user} saved")
+    return token
+
+
+SETUP_PAGE = LOGIN_PAGE.replace(b"<title>Login</title>", b"<title>Setup</title>").replace(
+    b'<form id="f" autocomplete="on"><input id="u" name="username" autocomplete="username" aria-label="User name" placeholder="User name" required autofocus>\n'
+    b'<input id="p" name="password" type="password" autocomplete="current-password" aria-label="Password" placeholder="Password" required>\n'
+    b'<button id="b">Log in</button><p id="m" role="alert"></p></form><script src="/login.js"></script>',
+    b'<form id="f" autocomplete="off"><input id="c" aria-label="Setup code" placeholder="Setup code" required autofocus autocomplete="off" spellcheck="false" autocapitalize="off">\n'
+    b'<input id="u" name="username" autocomplete="username" aria-label="Choose a user name" placeholder="Choose a user name" required>\n'
+    b'<input id="p" name="password" type="password" autocomplete="new-password" aria-label="Choose a password" placeholder="Choose a password (16+ characters)" required minlength="16">\n'
+    b'<input id="p2" type="password" autocomplete="new-password" aria-label="Password again" placeholder="Password again" required>\n'
+    b'<button id="b">Save and log in</button><p id="m" role="alert"></p></form><script src="/setup.js"></script>')
+assert b"/setup.js" in SETUP_PAGE
+
+SETUP_JS = b"""document.getElementById("f").onsubmit = async e => {
+  e.preventDefault();
+  const v = id => document.getElementById(id).value, b = document.getElementById("b"), m = document.getElementById("m");
+  if (v("p") !== v("p2")) { m.textContent = "The two passwords are not the same."; return; }
+  b.disabled = true; m.textContent = "";
+  try {
+    const r = await fetch("/api/setup", {method: "POST", headers: {"Content-Type": "application/json", "X-XEQM-Panel": "1"},
+      body: JSON.stringify({code: v("c"), user: v("u"), password: v("p")})});
+    const j = await r.json().catch(() => ({}));
+    if (r.ok && j.ok) { location.replace("/"); return; }
+    m.textContent = j.error || "Could not save.";
+    if (/ended/.test(m.textContent)) setTimeout(() => location.reload(), 1500);
+  } catch { m.textContent = "Could not reach the server."; }
+  b.disabled = false;
+};
+"""
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     server_version = "httpd"
     sys_version = ""
@@ -2609,7 +2765,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.close_connection = self.command == "POST"
             self.fail("login", 401)
         else:
-            self.send_plain(LOGIN_PAGE, "text/html; charset=utf-8")
+            self.send_plain(SETUP_PAGE if setup_pending() else LOGIN_PAGE, "text/html; charset=utf-8")
         return False
 
     def do_GET(self):
@@ -2617,6 +2773,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         q = urllib.parse.parse_qs(u.query)
         if u.path == "/login.js":
             return self.send_plain(LOGIN_JS, "text/javascript; charset=utf-8")
+        if u.path == "/setup.js":
+            return self.send_plain(SETUP_JS, "text/javascript; charset=utf-8")
         if not self.logged_in():
             return
         try:
@@ -2702,6 +2860,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.fail(str(e), 401)
             except ValueError:
                 return self.fail("Could not log in.", 400)
+            return self.set_cookie_json({"ok": True}, f"{COOKIE}={token}; Path=/; Max-Age={SESSION_SECONDS}; HttpOnly; Secure; SameSite=Strict")
+        if u.path == "/api/setup":
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(min(length, 4096)) or b"{}") if length <= 4096 else {}
+                token = try_setup(self.client_ip(), str(body.get("code", ""))[:200], str(body.get("user", ""))[:64],
+                                  str(body.get("password", ""))[:400])
+            except UserError as e:
+                return self.fail(str(e), 401)
+            except ValueError:
+                return self.fail("Could not save.", 400)
             return self.set_cookie_json({"ok": True}, f"{COOKIE}={token}; Path=/; Max-Age={SESSION_SECONDS}; HttpOnly; Secure; SameSite=Strict")
         if u.path in ("/api/logout", "/api/logout-all"):
             if u.path == "/api/logout-all" and session_ok(self.headers):
@@ -2858,6 +3027,8 @@ def main():
     ap.add_argument("--public-ip", default="", help="with --init-config: public IP to save if none is set")
     ap.add_argument("--get", metavar="SECTION.KEY", help="print one config value, then exit")
     ap.add_argument("--set-login", metavar="USER", help="set the panel login (password read from stdin), log out every session, then exit")
+    ap.add_argument("--new-setup", action="store_true", help="make a setup code (or use XEQM_SETUP_CODE), remove the login, "
+                    "log out every session; prints the code if it was made up here, then exit")
     ap.add_argument("--hash-login", action="store_true", help="turn a plain-text password in panel-login.txt into a hash, then exit")
     a = ap.parse_args()
     if a.set_login:
@@ -2866,6 +3037,16 @@ def main():
             sys.exit(f"A user name of 3 to 32 letters or numbers, and a password of at least {PASS_MIN} characters, are needed.")
         write_login(a.set_login, pw)
         SESSIONS_FILE.unlink(missing_ok=True)
+        SETUP_FILE.unlink(missing_ok=True)   # a login is set, so first-time setup is over
+        drop_setup_note()
+        return
+    if a.new_setup:
+        try:
+            code = new_setup_code(os.environ.get("XEQM_SETUP_CODE", "").strip())
+        except UserError as e:
+            sys.exit(str(e))
+        if code:
+            print(code)
         return
     if a.hash_login:
         rec = login_record()

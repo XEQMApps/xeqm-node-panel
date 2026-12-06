@@ -1,1 +1,5 @@
 /xeqm-sn
+/context
+/tests
+__pycache__/
+*.pyc

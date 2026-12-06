@@ -1,0 +1,838 @@
+"use strict";
+/* XEQM Node Panel front end. Layout and wording follow the Mockup 6 template; data comes from the back end API. */
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => "&#" + c.charCodeAt(0) + ";");
+const pad = n => String(n).padStart(2, "0"), sn = n => "sn" + pad(n), SLOTS = Array.from({length: 12}, (_, i) => i + 1);
+const short = w => w && w.length > 18 ? w.slice(0, 8) + "…" + w.slice(-6) : (w || "");
+
+let S = null;                 // last /api/status
+let CFG = null;               // last /api/config
+let cur = 0, timer = null, job = null, poll = null, restorePick = {to: ""};
+
+async function api(path, body) {
+  const opt = body === undefined ? {} : {method: "POST", headers: {"Content-Type": "application/json", "X-XEQM-Panel": "1"}, body: JSON.stringify(body)};
+  const r = await fetch(path, opt);
+  if (r.status === 401) { location.replace("/"); return new Promise(() => {}); }   // logged out or session ended: show the login box
+  let j = {};
+  try { j = await r.json(); } catch { j = {error: `The panel answered ${r.status}.`}; }
+  if (!r.ok || j.error) throw new Error(j.error || `The panel answered ${r.status}.`);
+  return j;
+}
+function toast(msg) { const t = $("toast"), d = $("dlg"); (d.open ? d : document.body).append(t); t.textContent = msg; t.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => t.hidden = true, 3500); }
+
+/* ---------------------------------------------------------------- status of one slot */
+function slot(n) { return S ? S.slots[n - 1] : {n, container: "none"}; }
+function pill(x) {
+  if (x.container === "none") {
+    /* A node can only start once master is synced, so say so on every slot that is waiting. */
+    if (S && S.master_ready && !S.master_ready[0] && !x.chain_ok) { const ps = parkedSync(S.keeper);
+      return ["wait", ps.pct !== null && !ps.synced ? `Waiting for master ${ps.pct}%` : "Waiting for master"]; }
+    return x.keys ? ["warn", "Keys, not started"] : ["idle", "Empty"];
+  }
+  if (x.container !== "running") return ["warn", "Stopped"];
+  if (!x.rpc) return x.busy ? ["warn", "Busy, slow to answer"] : ["bad", "Not answering"];
+  const sl = x.status_line || "";
+  if (!syncState(x)[2]) return null;   // registration is only known once the node is synced; the sync pill says why
+  if (/decomm/i.test(sl)) return ["bad", "Decommissioned"];
+  if (/not registered/i.test(sl)) return ["idle", "Not registered"];
+  if (/awaiting|waiting|contrib/i.test(sl)) return ["warn", "Awaiting stake"];
+  return ["good", "Working"];
+}
+/* Is a running node synced? Four checks: it has peers; it is within 2 blocks of the height its peers report;
+   it is within 2 blocks of master (a second node on this server, so the two check each other); and when it is at
+   master's height, its top block is the same one (not stuck on a fork). Returns [class, text, synced, why]. */
+function syncState(x) {
+  if (x.container !== "running" || !x.rpc) return null;
+  const h = x.height || 0, t = x.target_height || 0, k = S && S.keeper;
+  if (!x.peers) return ["bad", "Not synced · no peers", false, "The node is not connected to any other node, so it cannot get new blocks."];
+  if (t && h < t - 2) return ["bad", `Syncing ${Math.floor(h * 100 / t)}%`, false, `Height ${num(h)} of ${num(t)} reported by its peers.`];
+  if (!x.synced) return ["bad", "Not synced", false, `Height ${num(h)}: ${x.sync_why || "not known yet"}.`];
+  const mh = k && k.state === "running" && k.synced ? k.height : 0;
+  if (mh && h < mh - 2) return ["bad", `Not synced · ${num(mh - h)} behind master`, false, `Height ${num(h)}, master is at ${num(mh)}.`];
+  if (mh && h === mh && x.top_hash && k.top_hash && x.top_hash !== k.top_hash) return ["bad", "Not synced · other chain than master", false, "Same height as master but a different top block: the node may be on a fork. Sync with master fixes it."];
+  return ["good", "Synced", true, mh ? `Height ${num(h)}, the same as its peers and master.` : `Height ${num(h)}, the same as its peers. Master is not available right now (stopped, starting or syncing), so it is not compared.`];
+}
+/* The pills of a node box: sync (running nodes) and status. */
+function pills(x) {
+  const s = syncState(x), p = pill(x);
+  return `<span class="pills">${s ? `<span class="pill ${s[0]}" title="${esc(s[3])}">${s[1]}</span>` : ""}${p ? `<span class="pill ${p[0]}">${p[1]}</span>` : ""}</span>`;
+}
+const used = x => x.container !== "none" || x.keys || x.data;
+const RULES = {
+  empty: x => x.container === "none" ? "" : "already has a container",
+  exists: x => x.container !== "none" ? "" : "has no container",
+  running: x => x.container === "running" ? "" : "is not running",
+  stopped: x => x.container === "none" ? "has no container" : x.container === "running" ? "is running, stop it first" : "",
+  purgeable: x => x.container !== "none" ? "still has a container, remove it first" : x.data ? "" : "has no data",
+};
+
+/* Block height line for a node box. */
+const num = v => Number(v).toLocaleString("en-US");
+const ago = s => s < 90 ? `${s} s ago` : s < 5400 ? `${Math.round(s / 60)} min ago` : `${Math.round(s / 3600)} h ago`;
+function heightLine(x) {
+  if (x.container !== "running") return "";
+  if (x.rpc) return `Height ${num(x.height)}${x.target_height > x.height ? ` of ${num(x.target_height)}` : ""}`;
+  if (x.last_height != null) return `Height ${num(x.last_height)}${x.last_target > x.last_height ? ` of ${num(x.last_target)}` : ""} (${ago(x.last_age)})`;
+  return "Height not known yet";
+}
+const days = s => s >= 86400 ? `${Math.floor(s / 86400)} day${s >= 172800 ? "s" : ""}` : s >= 3600 ? `${Math.floor(s / 3600)} h` : `${Math.max(1, Math.floor(s / 60))} min`;
+const hl = x => { const h = heightLine(x) || (x.container !== "none" && x.container !== "running" && x.stopped_for ? `Stopped ${days(x.stopped_for)} ago, about ${num(Math.floor(x.stopped_for / 60))} blocks behind` : "");
+  return (h ? `<span class="small muted">${h}</span>` : "") + (x.container !== "none" && x.image_current === false ? `<span class="small err">Older image, see Settings &gt; Node image</span>` : ""); };
+
+/* ---------------------------------------------------------------- topics */
+/* A node topic shows 12 cards and an "All" button. Rules match the back end, which checks again. */
+const T = [
+  {tab: "Set up", h: "Set up this server", p: "The server is installed. Add your details, then fill the node slots.", page: "setup"},
+  {tab: "New node", h: "New node", p: "Creates a node's container and starts it. A new node makes its own keys; a slot with restored keys starts with those.", action: "create", rule: "empty", all: "Initialize all",
+    ask: x => x.restored ? `This slot has keys restored from a backup (${short(x.pubkey)}). Start it only if this node is stopped on its old server.`
+      : x.keys ? `Creates ${sn(x.n)} again and starts it with its own keys (${short(x.pubkey)}) and data.`
+      : `Creates ${sn(x.n)} on ports ${x.ports.p2p}, ${x.ports.rpc} and ${x.ports.quorum}, and starts it. It makes new keys the first time.`,
+    type: x => x.restored ? `start ${sn(x.n)}` : ""},
+  {tab: "Public keys", h: "Get service node public keys", p: "Reads each node's public keys and saves them in the config.", action: "keys", rule: "running", all: "Get all keys"},
+  {tab: "200k solo registration", h: "Get and set 200k solo registration", p: "Gets the line you paste into your wallet to stake 200,000 on your own. The node must be fully synced.", action: "register_solo", rule: "running", all: "Register all solo"},
+  {tab: "100k pool registration", h: "Get and set 100k pool registration", p: "Gets the line you paste into your wallet to stake part of the 200,000 and share the node, with an operator fee.", action: "register_pool", rule: "running", all: "Register all pool", fields: [["operator_cut", "Operator fee (%)", "5"], ["amount", "Your contribution", "100000"]]},
+  {tab: "Keys list", h: "Public keys and registrations", p: "Every node's public keys and its latest registration command. Click a row to see one node.", page: "keys"},
+  {tab: "Import backup", h: "Import backup", p: "Bring a server back from files on your computer: first the blockchain into master, so nothing syncs from zero, then your nodes' keys.", page: "import"},
+  {tab: "Start", h: "Start containers", p: "Starts a stopped node.", action: "start", rule: "stopped", all: "Start all"},
+  {tab: "Sync with master", h: "Sync with master", p: "Replaces a node's chain with master's current chain, then starts it. Use it for a node that fell behind, for example after being stopped for days. Keys are not touched; the node is offline for a few minutes.", action: "resync", rule: "exists", all: "Sync all with master",
+    ask: x => x ? `${sn(x.n)} is stopped while master's chain is copied into it, then started. Master pauses for the copy and carries on after.` : "Each node is stopped while master's chain is copied into it, then started. Master pauses once for the whole batch."},
+  {tab: "Restart", h: "Restart containers", p: "Turns a node off and on again.", action: "restart", rule: "exists", all: "Restart all", ask: () => "The node is offline while it restarts."},
+  {tab: "Stop", h: "Stop containers", p: "Turns a node off.", action: "stop", rule: "running", all: "Stop all", danger: 1, ask: () => "A node that is off for long can be decommissioned, then removed by the network. The health check does not restart a node you stopped."},
+  {tab: "Remove", h: "Remove containers", p: "Deletes a stopped node's container. Its data and keys stay.", action: "remove", rule: "stopped", all: "Remove all", danger: 1, ask: () => "Deletes the container only. New node creates it again with the same keys."},
+  {tab: "Purge data", h: "Purge data", p: "Warning: this destroys the node. A key backup is made on this server first.", action: "purge", rule: "purgeable", all: "Purge all", danger: 1, ask: () => "Deletes the node's folder: its keys and chain. The keys are saved in a key backup on this server first."},
+  {tab: "Server", h: "Server overview", p: "CPU, memory, disk, network and each node's share, updated every 5 seconds.", page: "server"},
+  {tab: "General status", h: "General status", p: "A one-line health summary.", action: "health", rule: "running", all: "Check all nodes"},
+  {tab: "Chain height", h: "Chain height", p: "Shows how far each node has synced.", action: "height", rule: "running", all: "Check all heights"},
+  {tab: "Registration status", h: "Registration status", p: "Checks each node's registration on the network.", action: "regstatus", rule: "running", all: "Check all registrations"},
+  {tab: "Scrape", h: "Scrape", p: "Reads allowed downtime from the XEQM explorer for this server's nodes, plus any extra public keys in Settings.", list: [
+    ["scrape", "Explorer report", "Show the report here", {}],
+    ["scrape", "Report to Telegram", "Also send it, and alert nodes that look down", {params: {send: true}}]]},
+  {tab: "Stream logs", h: "Stream service node logs", p: "Opens a live log.", action: "stream", rule: "exists", noAll: 1},
+  {tab: "Last 100 logs", h: "Last 100 log lines", p: "Opens the most recent 100 log lines.", action: "logs100", rule: "exists", all: "Show all logs"},
+  {tab: "Last 200 logs", h: "Last 200 log lines", p: "Opens the most recent 200 log lines.", action: "logs200", rule: "exists", all: "Show all logs"},
+  {tab: "Settings", h: "Settings", p: "The config file for this server, /root/xeqm/xeqm.cfg.", page: "settings"},
+  {tab: "SSL certificate", h: "SSL certificate", p: "The certificate that secures this panel's HTTPS address. Swap the self-signed one for a free, trusted Let's Encrypt certificate: no domain name needed.", page: "ssl"},
+  {tab: "Export backup", h: "Export backup", p: "Download your nodes' keys, and a synced blockchain, to your computer. Without the keys a node cannot be moved or brought back.", page: "backup"},
+  {tab: "Tools", h: "Tools", p: "Check the server.", list: [
+    ["images", "Images", "List the Docker images", {}],
+    ["containers", "Containers", "List all containers", {}],
+    ["stats", "Container stats", "CPU and memory per container", {}],
+    ["resources", "Server resources", "CPU, memory, disk and busy processes", {}]]},
+  {tab: "Tip the developer", h: "Tip the developer", p: "The panel is free. If it saves you time, a tip helps keep it maintained. Entirely optional.", page: "tip"},
+  {tab: "Help", h: "Help and about", p: "Where things are, and what this server needs.", list: [
+    ["help", "Help", "Folders, files and commands", {}],
+    ["", "About", "Recommended server for 12 nodes", {about: 1}]]},
+];
+const GROUPS = [["Set up", ["Set up", "New node", "Public keys", "200k solo registration", "100k pool registration", "Keys list", "Import backup"]],
+  ["Control", ["Start", "Restart", "Stop", "Sync with master", "Remove", "Purge data"]],
+  ["Status", ["General status", "Chain height", "Registration status", "Scrape", "Server"]],
+  ["Logs", ["Stream logs", "Last 100 logs", "Last 200 logs"]],
+  ["Server", ["Settings", "SSL certificate", "Export backup", "Tools", "Help", "Tip the developer"]]]
+  .map(g => ({name: g[0], ids: g[1].map(n => T.findIndex(t => t.tab === n))}));
+const last = GROUPS.map(g => g.ids[0]), groupOf = i => GROUPS.findIndex(g => g.ids.includes(i));
+
+const ABOUT = `<p><b>Recommended server for 12 nodes</b></p>
+  <div class="scrollx"><table class="spec"><thead><tr><th></th><th>Minimum</th><th>Recommended</th></tr></thead><tbody>
+  <tr><th>CPU</th><td>8 vCPU</td><td>12 vCPU</td></tr>
+  <tr><th>Memory</th><td>24 GB</td><td>48 GB</td></tr>
+  <tr><th>Disk</th><td>300 GB SSD</td><td>500 GB SSD or NVMe</td></tr>
+  <tr><th>Network</th><td>Stable, always on</td><td>1 Gbps</td></tr>
+  <tr><th>IP address</th><td colspan="2">One public, static IPv4 address</td></tr>
+  <tr><th>System</th><td colspan="2">64-bit Intel or AMD (x86_64), Ubuntu 24.04</td></tr>
+  <tr><th>Open to the internet</th><td colspan="2">TCP ${SLOTS.map(n => 9100 + 10 * n).join(", ")} (P2P)<br>TCP ${SLOTS.map(n => 9102 + 10 * n).join(", ")} (quorumnet)<br>TCP 443 (this panel)</td></tr>
+  <tr><th>Keep private</th><td colspan="2">TCP ${SLOTS.map(n => 9101 + 10 * n).join(", ")} (admin RPC)</td></tr>
+  </tbody></table></div>
+  <p class="muted small">Estimates, not yet tested with 12 nodes. XEQM publishes figures for one node: 2 GB memory minimum, 4 GB recommended, and 10 to 20 GB of disk that grows over time.</p>`;
+
+/* ---------------------------------------------------------------- master */
+/* Master is the one copy of the blockchain that syncs from the network. New nodes copy it before they
+   start, so they only sync the last blocks instead of every node syncing from zero at the same time. */
+function parkedSync(k) {
+  if (!k) return {text: "none", pct: null, synced: false};
+  const h = k.height ?? k.last_height, t = k.target ?? k.last_target;
+  if (!h) return {text: k.state === "running" ? "starting, height not known yet" : k.state === "none" ? "not running" : k.state, pct: null, synced: false};
+  /* Synced comes from the back end: peers, the network height, and a newest block less than an hour old. */
+  const synced = !!k.synced;
+  if (synced) return {text: `synced, height ${num(h)}`, pct: 100, synced, h};
+  if (t && t > h) { const pct = Math.min(99, Math.floor(h * 100 / t)); return {text: `${pct}% synced, height ${num(h)} of ${num(t)}`, pct, synced, h}; }
+  return {text: `height ${num(h)}, ${k.state !== "running" ? "not running" : !k.peers ? "looking for peers (a new master can take a few minutes)" : k.sync_why ? "syncing, " + k.sync_why : "finding the network height"}`, pct: null, synced, h};
+}
+/* New nodes always start from a copy of master, and only once master is synced (the back end enforces it too),
+   so nodes never sync the chain themselves and pin the CPU. */
+function chainField() { return null; }
+function masterGate(title) {
+  const r = S && S.master_ready;
+  if (r && r[0]) return false;
+  info(title, (r && r[1]) || "Master is not synced yet. Start it in Set up > Master and let it sync first.");
+  return true;
+}
+function parkedPanel() {
+  const k = S.keeper, ps = parkedSync(k), running = k && k.state === "running";
+  const pill = !k ? ["idle", "Not set up"] : running ? (ps.synced ? ["good", "Synced"] : ["warn", ps.pct !== null ? `Syncing ${ps.pct}%` : "Starting"]) : ["warn", "Stopped"];
+  return `<div class="bwbox parked"><h3>Master <span class="muted small">parked master node</span> <span class="pill ${pill[0]}">${pill[1]}</span></h3>
+    <p class="small">The one copy of the blockchain that syncs from the network. New nodes copy it before they start, so they only sync the last few blocks. New nodes can be started once master is synced.</p>
+    ${k ? `${ps.pct !== null ? bar(ps.pct, ps.synced ? "good" : "warn") : ""}<p class="small muted">${esc(ps.text)} · ${bytes(k.size)}${k.image_current === false && k.state !== "none" ? ` · <span class="err">older image</span>` : ""}</p>` : ""}
+    <div class="row">${running ? `<button class="btn" data-parked="stop">Stop</button>` : `<button class="btn go" data-parked="start">${k ? "Start" : "Start master"}</button>`}
+      <button class="btn" data-parked="seed">Fill from a node</button><button class="btn" data-goto="Import backup">Upload a blockchain</button>${k ? `<button class="btn bad" data-parked="remove">Remove</button>` : ""}</div></div>`;
+}
+function parkedAction(a) {
+  if (a === "start") return runAction("Start master", {action: "keeper_start"}).catch(e => info("Master", e.message));
+  if (a === "stop") return ask({title: "Stop master", text: "Stops it syncing. Nodes can still copy it, but it falls behind until you start it again.", run: () => runAction("Stop master", {action: "keeper_stop"})});
+  if (a === "remove") return ask({title: "Remove master", text: "Removes master and its blockchain data. Nodes are not touched. New nodes then sync from zero until you start it again.", type: "remove master", danger: true,
+    run: (v, c) => runAction("Remove master", {action: "keeper_remove", confirm: c})});
+  if (a === "seed") {
+    const src = SLOTS.map(slot).filter(x => x.data);
+    if (!src.length) return info("Fill from a node", "No node has a blockchain yet.");
+    const h = x => (x.rpc ? x.height : x.last_height) || 0, best = [...src].sort((a, b) => h(b) - h(a))[0];
+    return ask({title: "Fill master from a node", fields: [["from", "Copy from", String(best.n), src.map(x => [x.n, `${sn(x.n)} · ${h(x) ? `height ${num(h(x))}` : "height not known"}`])]],
+      text: "Replaces master with a copy of this node's chain, then starts it. The node is stopped while it is read (a few minutes) and started again right after.",
+      run: v => runAction("Fill master", {action: "keeper_seed", params: {from: +v.from}})});
+  }
+}
+
+/* ---------------------------------------------------------------- render */
+function header() {
+  if (!S) return;
+  const s = S.server;
+  $("host").innerHTML = esc(s.hostname) + (S.busy ? ` · busy: ${esc(S.busy)} · <a href="#" id="busyShow">show output</a>` : "");
+  if ($("busyShow")) $("busyShow").onclick = e => { e.preventDefault(); watch(S.busy_id, S.busy, false); };
+  const items = [["Node ID", s.name || "not set", s.name], ["Wallet", s.wallet_id ? short(s.wallet_id) : "not set", s.wallet_id], ["Image", s.image, s.image], ["Public IP", s.public_ip || "not set", s.public_ip]];
+  /* A shortened value gets a popup with the full text on hover or keyboard focus; clicking it copies. */
+  const html = items.map(([k, v, t]) => t && t !== v
+    ? `<div class="has-full"><dt>${k}</dt><dd tabindex="0" data-copy="${esc(t)}">${esc(v)}</dd><span class="full" role="tooltip">${esc(t)}<small>Click to copy</small></span></div>`
+    : `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join("");
+  if ($("info").innerHTML !== html) $("info").innerHTML = html;   // redraw only on change, so an open popup stays
+}
+$("info").addEventListener("click", e => { const d = e.target.closest("[data-copy]"); if (!d) return;
+  const t = d.dataset.copy;
+  (navigator.clipboard && window.isSecureContext ? navigator.clipboard.writeText(t) : Promise.reject()).then(() => toast("Copied " + t), () => toast(t)); });
+function render(force) {
+  header();
+  const t = T[cur];
+  /* Pages with forms are only redrawn on request, so typing is never lost. */
+  if (!force && t.page && t.page !== "setup") return;
+  const gi = groupOf(cur); last[gi] = cur;
+  $("tabs").innerHTML = GROUPS.map((g, i) => `<button role="tab" data-group="${i}" aria-selected="${i === gi}">${g.name}</button>`).join("");
+  const subs = `<div class="subs${GROUPS[gi].ids.length > 5 ? " many" : ""}" style="--n:${Math.max(5, GROUPS[gi].ids.length)}" role="group" aria-label="${GROUPS[gi].name}">${GROUPS[gi].ids.map(k => `<button data-tab="${k}" aria-pressed="${k === cur}">${T[k].tab}</button>`).join("")}</div>`;
+  const keepY = window.scrollY;
+  $("main").innerHTML = `<section>${subs}<div class="hero"><h2>${t.h}</h2><p class="muted">${t.p}</p></div><div id="body">${body(t)}</div></section>`;
+  window.scrollTo(0, keepY);
+  if (t.page === "keys") loadKeys();
+  if (t.page === "server") loadServer();
+  if (t.page === "settings") loadSettings();
+  if (t.page === "backup") loadBackups();
+  if (t.page === "tip") tipPage();
+  if (t.page === "ssl") loadSSL();
+  if (t.page === "import" && S) importPage();
+}
+function body(t) {
+  if (!S) return `<p class="muted">Loading…</p>`;
+  if (t.page === "setup") return setupPage();
+  if (t.page) return `<div id="pg"><p class="muted">Loading…</p></div>`;
+  if (t.list) return `<div class="tiles">${t.list.map((c, k) => `<button class="tile" data-card="${k}"><b>${c[1]}</b><span>${c[2]}</span></button>`).join("")}</div>`;
+  const cards = SLOTS.map(n => { const x = slot(n), why = RULES[t.rule](x);
+    return `<button class="tile" data-card="${n}" aria-label="${t.tab} ${n}" ${why ? `title="${sn(n)} ${why}"` : ""}><b class="num">${n}</b>${pills(x)}<span class="cmd ${t.danger ? "err" : ""}">${x.pubkey ? short(x.pubkey) : sn(n)}${x.note ? " · " + esc(x.note) : ""}</span>${hl(x)}</button>`; }).join("");
+  const gate = t.action === "create" && !(S.master_ready && S.master_ready[0]) ? `<p class="gate">${esc(S.master_ready ? S.master_ready[1] : "")} <button class="btn" data-goto="Set up">Go to Master</button></p>` : "";
+  return `${gate}<div class="tiles">${cards}</div>${t.noAll ? "" : `<button class="btn all ${t.danger ? "bad" : "go"}" data-card="all">${t.all}</button>`}`;
+}
+function setupPage() {
+  const r = S.ready, chip = (ok, label, fix) => `<span class="pill ${ok ? "good" : "warn"}">${ok ? "✓" : "!"} ${label}</span>${ok || !fix ? "" : ` <button class="btn" data-goto="${fix}">Fix</button>`}`;
+  const n = S.slots.filter(used).length;
+  return `<div class="ready">${chip(r.docker, "Docker")}${chip(r.image, "Node image", "Tools")}${chip(r.name, "Node ID", "Settings")}${chip(r.wallet, "Wallet address", "Settings")}${chip(r.ip, "Public IP", "Settings")}${chip(r.telegram, "Telegram", "Settings")}</div>
+    ${parkedPanel()}
+    <p class="muted">${n} of 12 slots in use. Pick an empty slot to add a node: <b>New node</b> makes new keys, <b>Import backup</b> brings nodes back from a backup file.</p>
+    <div class="tiles">${SLOTS.map(i => { const x = slot(i);
+      return `<button class="tile" data-slot="${i}"><b class="num">${i}</b>${pills(x)}<span class="cmd">${x.pubkey ? short(x.pubkey) : sn(i)}</span>${hl(x)}</button>`; }).join("")}</div>
+    ${(() => { const rs = SLOTS.filter(i => slot(i).restored && slot(i).container === "none");
+      return `<div class="row all-row"><button class="btn" data-goto="Import backup">Import backup</button>${rs.length ? `<button class="btn bad" id="startRestored">Start restored nodes (${rs.length})</button>` : ""}</div>`; })()}
+    <p class="muted small">Telegram is optional. Export a backup of your keys (Server &gt; Export backup) after adding nodes, and keep the file safe.</p>`;
+}
+
+/* ---------------------------------------------------------------- dialog and jobs */
+function btns(list) { $("scBtns").innerHTML = ""; for (const [label, cls, fn] of list) { const b = document.createElement("button"); b.className = "btn " + cls; b.textContent = label; b.onclick = fn; $("scBtns").append(b); } }
+function state(cls, t) { $("scState").hidden = false; $("scState").className = "pill " + cls; $("scState").textContent = t; }
+function open() { if (!$("dlg").open) $("dlg").showModal(); $("dlg").scrollTop = 0; }
+function shut() { stopPolling(true); $("dlg").close(); }
+function stopPolling(kill) {
+  clearTimeout(poll); poll = null;
+  /* Only a live log stream is stopped when its window closes. Other actions keep running in the background. */
+  if (kill && job && job.live && !job.done) api(`/api/job/${job.id}/stop`, {}).catch(() => {});
+  job = null;
+}
+/* Ask first (text, fields, type-to-confirm), then run. */
+function ask({title, text, fields = [], type = "", danger = false, line = "", run}) {
+  stopPolling(false);
+  $("scT").textContent = title; state("idle", "Not started"); $("scOut").hidden = true;
+  $("scBody").innerHTML = `${text ? `<p>${esc(text)}</p>` : ""}${fields.map(([id, label, val, ph]) => `<label for="f-${id}">${esc(label)}</label>${Array.isArray(ph) ? `<select id="f-${id}">${ph.map(([v, l]) => `<option value="${esc(v)}" ${String(v) === String(val) ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>` : id === "key" ? `<textarea id="f-${id}" rows="4" spellcheck="false" placeholder="${esc(ph || "")}"></textarea>` : `<input type="text" id="f-${id}" value="${esc(val || "")}" placeholder="${esc(ph || "")}" autocomplete="off" spellcheck="false">`}`).join("")}
+    ${type ? `<label for="typed">Type <b>${esc(type)}</b> to confirm</label><input type="text" id="typed" autocomplete="off" spellcheck="false">` : ""}<p class="err" id="scErr" hidden></p>${line ? `<p class="cmd">${esc(line)}</p>` : ""}`;
+  btns([["Cancel", "", shut], ["Run", danger ? "bad" : "go", async () => {
+    const vals = Object.fromEntries(fields.map(([id]) => [id, $("f-" + id).value.trim()]));
+    const confirm = type ? $("typed").value.trim() : "";
+    if (type && confirm !== type) { $("scErr").textContent = `Type ${type} to confirm.`; $("scErr").hidden = false; return; }
+    try { await run(vals, confirm); } catch (e) { $("scErr").textContent = e.message; $("scErr").hidden = false; }
+  }]]);
+  open();
+  const first = $("scBody").querySelector("input,textarea"); if (first) first.focus();
+}
+async function runAction(title, body) {
+  const r = await api("/api/action", body);
+  watch(r.job, title, body.action === "stream");
+}
+/* Select all and Copy for the output window. Copy falls back to the older method if the clipboard API is not allowed. */
+function selectOut() { const r = document.createRange(); r.selectNodeContents($("scOut")); const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r); $("scOut").focus(); }
+function copyOut() {
+  const text = $("scOut").textContent;
+  const old = () => { selectOut(); try { document.execCommand("copy") ? toast("Copied") : toast("Selected. Press Ctrl+C to copy."); } catch { toast("Selected. Press Ctrl+C to copy."); } };
+  if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(text).then(() => toast(`Copied ${text.split("\n").length} lines`), old); else old();
+}
+function toggleWrap() { const on = $("scOut").classList.toggle("wrap"); localStorage.setItem("xeqmWrap", on ? "1" : ""); }
+const COPY = [["Select all", "", selectOut], ["Copy", "", copyOut], ["Wrap lines", "", toggleWrap]];
+if (localStorage.getItem("xeqmWrap")) $("scOut").classList.add("wrap");
+function watch(id, title, live) {
+  stopPolling(false);
+  job = {id, next: 0, done: false, live};
+  $("scT").textContent = title; state("good", live ? "Live" : "Running");
+  $("scBody").innerHTML = "";
+  const out = $("scOut"); out.hidden = false; out.textContent = "";
+  btns(live ? [["Stop", "", () => stopPolling(true)], ...COPY, ["Close", "go", shut]] : [...COPY, ["Close", "go", shut]]);
+  open();
+  const tick = async () => {
+    if (!job || job.id !== id) return;
+    try {
+      const r = await api(`/api/job/${id}?from=${job.next}`);
+      if (r.lines.length) {
+        const end = out.scrollHeight - out.scrollTop - out.clientHeight < 40;
+        out.textContent = (out.textContent + r.lines.join("\n") + "\n").split("\n").slice(-3000).join("\n");
+        if (end) out.scrollTop = out.scrollHeight;
+      }
+      job.next = r.next;
+      if (r.done) { job.done = true; state(r.ok ? "good" : "bad", r.ok ? "Done" : "Failed"); btns([...COPY, ["Close", "go", shut]]); refresh(); if (T[cur].page === "backup" && $("bkTable")) loadBackups(); if (T[cur].page === "ssl" && $("sslBox")) loadSSL(); return; }
+    } catch (e) { state("warn", "Lost"); out.textContent += `\n${e.message}\n`; return; }
+    poll = setTimeout(tick, 700);
+  };
+  tick();
+}
+
+/* A node card: check the rule here first, then ask, then run. */
+function nodeCard(k) {
+  const t = T[cur];
+  if (t.action === "create" && !(k === "all" ? SLOTS.filter(n => slot(n).container === "none" && !slot(n).keys).every(n => slot(n).chain_ok) : slot(+k).chain_ok)
+      && masterGate(k === "all" ? t.all : `${t.tab}: ${sn(+k)}`)) return;
+  if (t.action === "resync" && masterGate(k === "all" ? t.all : `${t.tab}: ${sn(+k)}`)) return;
+  if (t.action === "start") {
+    const list = k === "all" ? SLOTS.map(slot).filter(x => !RULES.stopped(x)) : [slot(+k)];
+    const old = list.filter(x => (x.stopped_for || 0) >= 86400), ready = S.master_ready && S.master_ready[0];
+    if (old.length && !RULES[t.rule](slot(k === "all" ? list[0].n : +k))) {
+      const title = k === "all" ? t.all : `${t.tab}: ${sn(+k)}`, slots = k === "all" ? "all" : +k;
+      const lines = old.map(x => `${sn(x.n)} stopped ${days(x.stopped_for)} ago (about ${num(Math.floor(x.stopped_for / 60))} blocks behind)`).join("; ");
+      if (!ready) return ask({title, text: `${lines}. Master is not synced, so ${old.length > 1 ? "they catch" : "it catches"} up on ${old.length > 1 ? "their" : "its"} own after starting.`, run: () => runAction(title, {action: "start", slot: slots, params: {}})});
+      return ask({title, text: `${lines}.`, fields: [["how", "How to catch up", "refresh", [["refresh", "Refresh from master first (recommended): copy master's chain in, then start"], ["catchup", "Start and catch up on its own (more CPU, takes longer)"]]]],
+        run: v => runAction(title, {action: "start", slot: slots, params: {refresh: v.how === "refresh"}})});
+    }
+  }
+  if (k === "all" && t.action === "create") {
+    const free = SLOTS.filter(n => slot(n).container === "none" && !slot(n).keys), restored = SLOTS.filter(n => slot(n).container === "none" && slot(n).keys);
+    if (!free.length) return info(t.all, restored.length ? `No empty slots. ${restored.map(sn).join(", ")} have restored keys: start them with Set up > Start restored nodes.` : "All 12 slots are in use.");
+    return ask({title: t.all, fields: [["count", `How many (1 to ${free.length})`, String(free.length)], ...(chainField() ? [chainField()] : [])],
+      text: `Creates new nodes with new keys in the lowest empty slots (${free.map(sn).join(", ")}), one after another. Each one first gets a copy of master (${esc(S.master_ready[1])}), so it only syncs the last few blocks.${restored.length ? ` ${restored.map(sn).join(", ")} have restored keys and are left out: start them with Set up > Start restored nodes.` : ""}`,
+      run: v => runAction(t.all, {action: "create", slot: "all", params: {count: v.count, chain: v.chain || "none"}})});
+  }
+  if (k === "all") {
+    const ok = SLOTS.filter(n => used(slot(n)) && !RULES[t.rule](slot(n)));
+    if (!ok.length) return info(t.all, "No node can do this right now.");
+    const type = t.danger ? `${t.action} all` : "";
+    const go = (vals, confirm) => runAction(t.all, {action: t.action, slot: "all", params: vals, confirm});
+    if (t.ask || t.fields || type) return ask({title: t.all, text: `${t.ask ? t.ask() + " " : ""}Runs on ${ok.map(sn).join(", ")}.`, fields: t.fields || [], type, danger: t.danger, run: go});
+    return go({}, "").catch(e => info(t.all, e.message));
+  }
+  const n = +k, x = slot(n), why = RULES[t.rule](x);
+  if (why) return info(`${t.tab}: ${sn(n)}`, `${sn(n)} ${why}.`);
+  const type = t.type ? t.type(x) : t.danger ? `${t.action} ${sn(n)}` : "";
+  const go = (vals, confirm) => runAction(`${t.tab}: ${sn(n)}`, {action: t.action, slot: n, params: vals, confirm});
+  const fields = t.action === "create" && chainField() ? [chainField()] : t.fields || [];
+  if (t.ask || fields.length || type) return ask({title: `${t.tab}: ${sn(n)}`, text: t.ask ? t.ask(x) : "", fields, type, danger: t.danger || !!type, run: go});
+  go({}, "").catch(e => info(t.tab, e.message));
+}
+function listCard(k) {
+  const [action, title, , o] = T[cur].list[k];
+  if (o.about) { stopPolling(false); $("scT").textContent = "About"; $("scState").hidden = true; $("scOut").hidden = true; $("scBody").innerHTML = ABOUT; btns([["Close", "go", shut]]); return open(); }
+  const go = () => runAction(title, {action, params: o.params || {}});
+  if (o.ask) return ask({title, text: o.ask, run: go});
+  go().catch(e => info(title, e.message));
+}
+function info(title, msg) { stopPolling(false); $("scT").textContent = title; state("warn", "Cannot run"); $("scOut").hidden = true; $("scBody").innerHTML = `<p>${esc(msg)}</p>`; btns([["Close", "go", shut]]); open(); }
+
+/* ---------------------------------------------------------------- server overview */
+let srvTimer = null;
+const GiB = 1024 ** 3;
+const bytes = b => b >= GiB * 1000 ? (b / GiB / 1024).toFixed(2) + " TiB" : b >= GiB ? (b / GiB).toFixed(1) + " GiB" : b >= 1048576 ? (b / 1048576).toFixed(0) + " MiB" : (b / 1024).toFixed(0) + " KiB";
+const rate = b => b >= 1048576 ? (b / 1048576).toFixed(1) + " MiB/s" : (b / 1024).toFixed(0) + " KiB/s";
+const pct = (a, b) => b ? Math.min(100, Math.round(a * 100 / b)) : 0;
+const level = (p, warn = 70, bad = 90) => p >= bad ? "bad" : p >= warn ? "warn" : "good";
+const bar = (p, cls) => `<div class="bar" role="progressbar" aria-valuenow="${p}" aria-valuemin="0" aria-valuemax="100"><i class="${cls || level(p)}" style="width:${p}%"></i></div>`;
+const upFor = s => { const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60); return d ? `${d} d ${h} h` : h ? `${h} h ${m} min` : `${m} min`; };
+/* Blockchain card: master's chain (the download size of Export blockchain), its sync state, and how fast it grows. */
+let chainSeen = null;
+function parkedCard(k, box, kv) {
+  if (!k) return box("Blockchain", `<p class="muted small">Master is not set up. Start it in Set up &gt; Master; this card follows its blockchain. Master is the one copy that syncs from the network, and the size of the Export blockchain download.</p>`);
+  const ps = parkedSync(k), now = Date.now();
+  if (!chainSeen || chainSeen.node !== "parked" || now - chainSeen.t >= 300000) chainSeen = {node: "parked", size: k.size, t: now, rate: chainSeen && chainSeen.node === "parked" ? chainSeen.rate : ""};
+  else if (now - chainSeen.t >= 60000) chainSeen.rate = (k.size - chainSeen.size) > 0 ? `${bytes((k.size - chainSeen.size) / ((now - chainSeen.t) / 3600000))} per hour` : "not growing";
+  return box("Blockchain", `<div class="big">${bytes(k.size)}</div><p class="small muted" style="margin:-4px 0 6px">Master · the download size of Export blockchain</p>${ps.pct !== null ? bar(ps.pct, ps.synced ? "good" : "warn") : ""}${kv([
+    ["State", k.state === "none" ? "not created" : esc(k.state)], ["Sync", esc(ps.text)], ["Growing", chainSeen.rate || "measuring…"]])}`);
+}
+async function loadServer() {
+  clearTimeout(srvTimer); srvTimer = null;
+  if (T[cur].page !== "server" || !$("pg")) return;
+  let r; try { r = await api("/api/server"); } catch (e) { $("pg").innerHTML = `<p class="err">${esc(e.message)}</p>`; srvTimer = setTimeout(loadServer, 5000); return; }
+  if (T[cur].page !== "server" || !$("pg")) return;
+  const c = r.cpu, m = r.memory, used = m.total - m.available, mp = pct(used, m.total), lp = pct(r.load[0], r.cores);
+  const cpuNote = c.steal >= 10 ? `<span class="small err">Steal ${c.steal}%: the host is giving this server less CPU than it was sold.</span>`
+    : c.iowait >= 20 ? `<span class="small err">Waiting on disk ${c.iowait}%: the disk is the bottleneck.</span>` : "";
+  const box = (title, inner) => `<div class="stat"><h3>${title}</h3>${inner}</div>`;
+  const kv = rows => `<dl class="kv">${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>`;
+  const nodeSize = Object.fromEntries(r.nodes.map(n => [n.name, n.size]));
+  $("pg").innerHTML = `<div class="stats">
+    ${box("CPU", `<div class="big">${c.used}%</div>${bar(Math.round(c.used))}${kv([["Cores", r.cores], ["Load", `${r.load.map(x => x.toFixed(2)).join(" · ")} <span class="muted small">(1, 5, 15 min)</span>`], ["User · system", `${c.user}% · ${c.system}%`], ["Disk wait · steal", `${c.iowait}% · ${c.steal}%`]])}${lp >= 100 ? `<span class="small err">Load is above the core count: more work than CPU.</span>` : ""}${cpuNote}`)}
+    ${box("Memory", `<div class="big">${mp}%</div>${bar(mp)}${kv([["Used", `${bytes(used)} of ${bytes(m.total)}`], ["Available", bytes(m.available)], ["Cache", bytes(m.cache)], ["Swap", m.swap_total ? `${bytes(m.swap_used)} of ${bytes(m.swap_total)}` : "none"]])}`)}
+    ${box("Disk", r.disks.map(d => { const p = pct(d.used, d.total); return `<p class="small"><b>${esc(d.label)}</b> <span class="muted">${bytes(d.used)} of ${bytes(d.total)}, ${bytes(d.free)} free</span></p>${bar(p, level(p, 80, 92))}`; }).join("") + kv([["Read · write", `${rate(r.disk_io.read)} · ${rate(r.disk_io.write)}`]]))}
+    ${box("Network", kv([["Down", rate(r.net.rx)], ["Up", rate(r.net.tx)]]))}
+    ${parkedCard(r.keeper, box, kv)}
+    ${box("System", kv([["Host", esc(r.hostname)], ["Up for", upFor(r.uptime)], ["OS", esc(r.os)], ["Kernel", esc(r.kernel)], ["CPU", esc(r.cpu_model)]]))}
+  </div>
+  <h3 class="sec-title">Nodes</h3>
+  ${r.containers.length || r.nodes.length ? `<div class="scrollx"><table class="keys"><thead><tr><th>Node</th><th>CPU</th><th>Memory</th><th>Data on disk</th><th>Network in / out</th><th>Disk read / write</th></tr></thead><tbody>
+    ${[...new Set([...r.containers.map(x => x.name), ...r.nodes.map(x => x.name)])].sort().map(name => { const x = r.containers.find(c => c.name === name);
+      return `<tr><td><b>${esc(name)}</b></td><td>${x ? esc(x.cpu) : `<span class="muted">not running</span>`}</td><td>${x ? `${esc(x.mem.split(" / ")[0])} <span class="muted small">${esc(x.mem_pct)}</span>` : ""}</td><td>${nodeSize[name] != null ? bytes(nodeSize[name]) : ""}</td><td>${x ? esc(x.net) : ""}</td><td>${x ? esc(x.block) : ""}</td></tr>`; }).join("")}
+    </tbody></table></div><p class="muted small">Container CPU is a share of one core: 200% means two full cores.</p>` : `<p class="muted">No nodes yet.</p>`}
+  <h3 class="sec-title">Busiest processes</h3>
+  <div class="scrollx"><table class="keys"><thead><tr><th>Process</th><th>PID</th><th>CPU</th><th>Memory</th></tr></thead><tbody>
+    ${r.processes.map(p => `<tr><td>${esc(p.name)}</td><td class="mono">${esc(p.pid)}</td><td>${esc(p.cpu)}%</td><td>${bytes(p.rss)} <span class="muted small">${esc(p.mem)}%</span></td></tr>`).join("")}
+  </tbody></table></div>
+  <p class="muted small">Updated ${new Date().toLocaleTimeString()}.</p>`;
+  srvTimer = setTimeout(loadServer, 5000);
+}
+
+/* ---------------------------------------------------------------- keys list */
+async function loadKeys() {
+  let r; try { r = await api("/api/keys"); } catch (e) { $("pg").innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
+  const k = r.keys;
+  if (!k.length) { $("pg").innerHTML = `<p class="muted">No keys yet. Create a node in New node, then use Public keys.</p>`; return; }
+  $("pg").innerHTML = `<div class="row"><button class="btn go" id="kCopy">Copy all</button><button class="btn" id="kSave">Download as text</button></div>
+    <div class="scrollx"><table class="keys klist"><thead><tr><th>Node</th><th>Public key</th><th>Registration</th></tr></thead><tbody>
+    ${k.map((x, i) => `<tr class="pick" data-key="${i}" tabindex="0"><td><b>${x.name}</b></td><td class="mono">${esc(x.pubkey)}</td><td>${x.register_cmd ? `<button class="btn go sm" data-reg="${i}" title="Copy the registration command">Copy</button> ${esc(REG_KIND[x.registration] || x.registration)} <span class="small muted">${esc((x.register_time || "").replace("T", " ").slice(0, 16))}</span>` : `<span class="muted">none yet</span>`}</td></tr>`).join("")}
+    </tbody></table></div>`;
+  /* Plain text, one block per node: the keys, then the registration command on its own line (easy to select). */
+  const text = all => {
+    const line = "=".repeat(72), when = t => (t || "").replace("T", " ");
+    const head = [`XEQM service node keys`, `Server:  ${S.server.name || S.server.hostname || "-"}${S.server.public_ip ? `  (${S.server.public_ip})` : ""}`,
+      `Saved:   ${new Date().toISOString().slice(0, 16).replace("T", " ")} UTC`, `Nodes:   ${all.map(x => x.name).join(", ")}`, "",
+      "Public keys only. The secret key files (key_ed25519, key_bls) are not in this file;",
+      "back those up with Server > Export backup.", ""];
+    const node = x => [line, `${x.name}${x.register_cmd ? `   ·   ${REG_KIND[x.registration] || x.registration} registration` : ""}`, line, "",
+      `Public key   ${x.pubkey || "-"}`, `x25519       ${x.x25519_pubkey || "-"}`, `BLS          ${x.bls_pubkey || "-"}`, "",
+      ...(x.register_cmd
+        ? [`Registration command (${REG_KIND[x.registration] || x.registration}, made ${when(x.register_time)})`,
+           "Paste this line into your wallet (xeqm-wallet-cli) and confirm there:", "", x.register_cmd, ""]
+        : ["Registration command: none yet", ""])];
+    return (all.length > 1 ? head : []).concat(...all.map(node)).join("\n");
+  };
+  $("kCopy").onclick = () => navigator.clipboard.writeText(text(k)).then(() => toast("Copied all keys"), () => toast("Copy failed. Use Download."));
+  $("kSave").onclick = () => { const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([text(k)], {type: "text/plain"})); a.download = `${S.server.name || "xeqm"}-keys.txt`; a.click(); };
+  $("pg").querySelectorAll("[data-reg]").forEach(b => b.onclick = e => { e.stopPropagation(); const x = k[+b.dataset.reg]; copyText(x.register_cmd, `${x.name} registration command`); });
+  $("pg").querySelectorAll("tr.pick").forEach(tr => tr.onclick = tr.onkeydown = e => { if (e.type === "keydown" && e.key !== "Enter") return;
+    if (e.target.closest("[data-reg]")) return;
+    keyPopup(k[+tr.dataset.key], text); });
+}
+
+/* One node's keys. The registration command comes first: it is what goes into the wallet. */
+const REG_KIND = {solo: "200k solo", pool: "100k pool"};
+function keyPopup(x, text) {
+  stopPolling(false);
+  const reg = x.register_cmd
+    ? `<div class="regbox"><h3>Registration command <span class="pill good">${esc(REG_KIND[x.registration] || x.registration)}</span></h3>
+        <p class="small muted">Made ${esc((x.register_time || "").replace("T", " "))}. Paste it into your wallet (xeqm-wallet-cli) and confirm there. Nothing is staked until you do.</p>
+        <p class="tipline" id="kReg">${esc(x.register_cmd)}</p>
+        <div class="row"><button class="btn go" id="kRegCopy">Copy registration command</button></div></div>`
+    : `<div class="regbox"><h3>Registration command</h3><p class="small">None yet. Get one with Set up &gt; 200k solo registration or 100k pool registration; the node must be synced.</p>
+        <div class="row"><button class="btn" data-goto="200k solo registration">200k solo registration</button><button class="btn" data-goto="100k pool registration">100k pool registration</button></div></div>`;
+  const keys = [["Public key", x.pubkey], ["x25519", x.x25519_pubkey], ["BLS", x.bls_pubkey]];
+  $("scT").textContent = `Keys: ${x.name}`; $("scState").hidden = true; $("scOut").hidden = true;
+  $("scBody").innerHTML = `${reg}<h3 class="sec-title">Public keys</h3><table class="keys kpop"><tbody>${keys.map(([l, v], i) => `<tr><th>${l}</th><td class="mono">${v ? esc(v) : `<span class="muted">not read yet (Set up &gt; Public keys)</span>`}</td><td>${v ? `<button class="btn" data-kc="${i}">Copy</button>` : ""}</td></tr>`).join("")}</tbody></table>
+    ${x.register_cmd ? `<p class="small muted">A new registration replaces this one. Only the latest command is kept for each node.</p>` : ""}`;
+  if ($("kRegCopy")) $("kRegCopy").onclick = () => copyText(x.register_cmd, "registration command");
+  $("scBody").querySelectorAll("[data-kc]").forEach(b => b.onclick = () => copyText(keys[+b.dataset.kc][1], keys[+b.dataset.kc][0].toLowerCase()));
+  $("scBody").querySelectorAll("[data-goto]").forEach(b => b.addEventListener("click", shut));
+  btns([["Copy all as text", "", () => copyText(text([x]), "all keys")], ["Close", "go", shut]]); open();
+}
+
+/* ---------------------------------------------------------------- settings */
+const FORM = {
+  server: [["name", "Node ID", "Name of this server in reports and Telegram, like xsn01"], ["wallet_id", "Wallet address", "Your XEQM address. Used for new registrations"], ["public_ip", "Public IP", "Found during setup. Takes effect when a container is created again"]],
+  backup: [["keep", "Backups to keep", "Automatic key backups kept on this server. Imported backups stay until you delete them"]],
+  telegram: [["token", "Bot token", "From @BotFather"], ["chat_id", "Chat ID", "The chat or group that gets the messages"], ["daily_status", "Daily status", "A time like 12:00, or off"], ["status_every", "Frequent status", "Minutes between messages, 0 for off"], ["alerts", "Alerts", "yes or no: node restarted, backup failed, node down"]],
+  schedule: [["health_check", "Health check", "Minutes. A node that stops answering twice is restarted. 0 for off"], ["key_backup", "Daily key backup", "A time like 03:00, or off"], ["restart_all", "Restart all nodes", "Every so many hours. 0 for off (recommended)"]],
+  scrape: [["explorer", "Explorer", "The XEQM explorer address"], ["extra_pubkeys", "Other nodes", "Public keys of nodes on your other servers, separated by spaces"], ["free_slots", "Free slots", "Report numbers to show as FREE"]]};
+const TITLES = {server: "This server", backup: "Key backups", telegram: "Telegram", schedule: "Schedule", scrape: "Scrape"};
+let view = "form";
+async function loadSettings() {
+  try { CFG = await api("/api/config"); } catch (e) { $("pg").innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
+  const c = CFG, fld = (sec, [k, label, help]) => {
+    const secret = sec === "telegram" && k === "token";
+    const ph = secret ? (c.telegram.token_set ? `Saved, ends in ${c.telegram.token_last4}. Type to replace` : "123456789:AA...") : "";
+    return `<div class="fld"><label for="c-${sec}-${k}">${label}</label><input type="${secret ? "password" : "text"}" id="c-${sec}-${k}" data-sec="${sec}" data-key="${k}" value="${secret ? "" : esc(c[sec][k])}" placeholder="${esc(ph)}" autocomplete="off" spellcheck="false"><span class="small">${help}</span></div>`; };
+  const modes = `<div class="modes"><button data-view="form" aria-pressed="${view === "form"}"><b>Settings</b><span>Grouped fields with checks</span></button><button data-view="text" aria-pressed="${view === "text"}"><b>Config file</b><span>Edit every line of xeqm.cfg</span></button></div>`;
+  if (view === "text") {
+    const raw = await api("/api/config/raw");
+    $("pg").innerHTML = `${modes}<form id="rawForm" class="cfgform"><div class="fld"><label for="c-text">xeqm.cfg</label><textarea id="c-text" rows="24" spellcheck="false" wrap="off">${esc(raw.text)}</textarea><span class="muted small">The Telegram token shows as ******** and is kept unless you replace it. The old file is kept as xeqm.cfg.bak.</span></div><p class="err" id="cfgErr" hidden></p><div class="row"><button class="btn go">Save</button><button class="btn" type="button" id="cfgSel">Select all</button><button class="btn" type="button" id="cfgCopy">Copy</button></div></form>`;
+    $("cfgSel").onclick = () => { $("c-text").focus(); $("c-text").select(); };
+    $("cfgCopy").onclick = () => { const t = $("c-text").value, old = () => { $("c-text").focus(); $("c-text").select(); try { document.execCommand("copy") ? toast("Copied") : toast("Selected. Press Ctrl+C to copy."); } catch { toast("Selected. Press Ctrl+C to copy."); } };
+      if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(t).then(() => toast(`Copied ${t.split("\n").length} lines`), old); else old(); };
+    $("rawForm").onsubmit = async e => { e.preventDefault(); try { await api("/api/config/raw", {text: $("c-text").value}); toast("Saved"); refresh(); } catch (err) { $("cfgErr").textContent = err.message; $("cfgErr").hidden = false; } };
+    return;
+  }
+  const box = (sec, extra = "", buttons = "") => `<form class="bwbox" data-form="${sec}"><h3>${TITLES[sec]}</h3><div class="fields">${FORM[sec].map(f => fld(sec, f)).join("")}</div>${extra}<div class="row"><button class="btn go">Save</button>${buttons}</div><p class="bwmsg" role="status"></p></form>`;
+  const ipBtn = `<button class="btn" type="button" id="detectIp">Detect public IP</button>`;
+  $("pg").innerHTML = `${modes}<p class="muted small">Saved in /root/xeqm/xeqm.cfg, which only root can read. The old file is kept as xeqm.cfg.bak.</p><div class="bwgrid">
+    ${box("server", "", ipBtn)}
+    ${imageBox()}
+    ${box("backup")}
+    ${box("telegram", "", `<button class="btn" type="button" data-test="test_telegram">Send test message</button>${c.telegram.token_set ? `<button class="btn bad" type="button" id="clearTok">Remove token</button>` : ""}`)}
+    ${box("schedule")}
+    ${box("scrape")}
+    <form class="bwbox" id="pwForm" autocomplete="off"><h3>Panel login</h3>
+      <p class="small muted">The user name and password for this panel. The password is stored only as a hash. Changing it logs out every other browser; this one stays logged in.</p>
+      <div class="fields"><div class="fld"><label for="pwUser">User name</label><input type="text" id="pwUser" value="${esc(S.login_user || "")}" autocomplete="username" spellcheck="false"></div>
+        <div class="fld"><label for="pwCur">Current password</label><input type="password" id="pwCur" autocomplete="current-password"></div>
+        <div class="fld"><label for="pwNew">New password</label><input type="password" id="pwNew" autocomplete="new-password" placeholder="at least 12 characters"></div>
+        <div class="fld"><label for="pwNew2">New password again</label><input type="password" id="pwNew2" autocomplete="new-password"></div></div>
+      <div class="row"><button class="btn go">Change login</button><button class="btn bad" type="button" id="pwAll">Log out everywhere</button></div><p class="bwmsg" id="pwMsg" role="status"></p></form>
+    <div class="bwbox"><h3>SSH login keys</h3><div id="sshList" class="muted small">Loading…</div>
+      <div class="row"><button class="btn go" type="button" id="sshAdd">Add SSH key</button><button class="btn bad" type="button" id="noPw">Disable password login</button></div></div></div>`;
+  wireImageBox();
+  $("pwForm").onsubmit = async e => { e.preventDefault(); const say = (c, t) => { $("pwMsg").className = "bwmsg " + c; $("pwMsg").textContent = t; };
+    if (!$("pwCur").value) return say("bad", "Enter your current password.");
+    if ($("pwNew").value.length < 12) return say("bad", "The new password must be at least 12 characters.");
+    if ($("pwNew").value !== $("pwNew2").value) return say("bad", "The two new passwords are not the same.");
+    try { const r = await api("/api/password", {current: $("pwCur").value, user: $("pwUser").value.trim(), password: $("pwNew").value});
+      ["pwCur", "pwNew", "pwNew2"].forEach(i => $(i).value = ""); S.login_user = r.user; $("pwUser").value = r.user;
+      say("ok", `Saved. Log in as ${r.user} with the new password from now on. Every other browser is logged out.`);
+    } catch (err) { say("bad", err.message); $("pwCur").value = ""; } };
+  $("pwAll").onclick = () => ask({title: "Log out everywhere", danger: true, text: "Ends every session of this panel, in every browser, this one too. You log in again afterwards.",
+    run: async () => { await api("/api/logout-all", {}).catch(() => {}); location.replace("/"); }});
+  document.querySelectorAll("form[data-form]").forEach(f => f.onsubmit = async e => {
+    e.preventDefault(); const sec = f.dataset.form, msg = f.querySelector(".bwmsg");
+    const vals = Object.fromEntries([...f.querySelectorAll("input[data-key]")].map(i => [i.dataset.key, i.value]));
+    try { await api("/api/config", {[sec]: vals}); msg.className = "bwmsg ok"; msg.textContent = "Saved."; refresh(); if (sec === "telegram") loadSettings(); }
+    catch (err) { msg.className = "bwmsg bad"; msg.textContent = err.message; } });
+  $("detectIp").onclick = async () => { try { const r = await api("/api/detect-ip"); if (r.ip) { $("c-server-public_ip").value = r.ip; toast(`Found ${r.ip}. Save to keep it.`); } else toast("Could not find the public IP."); } catch (e) { toast(e.message); } };
+  document.querySelectorAll("[data-test]").forEach(b => b.onclick = () => runAction(b.textContent, {action: b.dataset.test}).catch(e => info(b.textContent, e.message)));
+  if ($("clearTok")) $("clearTok").onclick = async () => { await api("/api/config", {clear_token: true}); toast("Token removed"); loadSettings(); };
+  $("sshAdd").onclick = () => ask({title: "Add SSH key", text: "Paste your public key, the file that ends in .pub. Never paste the private key.", fields: [["key", "SSH public key", "", "ssh-ed25519 AAAAC3Nza... you@computer"]],
+    run: v => runAction("Add SSH key", {action: "add_ssh_key", params: {key: v.key}}).then(loadSsh)});
+  $("noPw").onclick = () => ask({title: "Disable password login", text: "After this, only SSH keys can log in to this server. If your key does not work, you are locked out. Test key login first.", type: "disable-password", danger: true,
+    run: (v, c) => runAction("Disable password login", {action: "disable_password", confirm: c})});
+  loadSsh();
+}
+/* Node image: name, whether it is downloaded, which nodes run an older one, and the buttons to update. */
+function imageBox() {
+  const img = CFG.server.image, nodes = S ? S.slots.filter(x => x.container !== "none") : [];
+  const old = nodes.filter(x => x.image_current === false), have = S && S.ready.image;
+  const state = !have ? `<span class="pill warn">Not downloaded</span>` : old.length ? `<span class="pill warn">${old.length} node${old.length > 1 ? "s" : ""} on an older image</span>` : `<span class="pill good">Downloaded${nodes.length ? ", all nodes up to date" : ""}</span>`;
+  return `<form class="bwbox" id="imgForm"><h3>Node image</h3>
+    <div class="fields"><div class="fld"><label for="c-image">Image</label><input type="text" id="c-image" value="${esc(img)}" autocomplete="off" spellcheck="false"><span class="small">Name and version, like ghcr.io/xeqmlabs/xeqm-node:v1.1.4. With :latest, Download image gets the newest one.</span></div></div>
+    <div class="ready">${state}</div>
+    ${old.length ? `<p class="small">Older image: ${old.map(x => x.name).join(", ")}</p>` : ""}
+    <p class="small">To update: change the name if needed and Save, then Download image, then Upgrade nodes. Upgrade re-creates each node on the new image one at a time, with the same keys and data, and waits for it to come back before the next.</p>
+    <div class="row"><button class="btn go">Save</button><button class="btn" type="button" id="imgPull">Download image</button><button class="btn" type="button" id="imgUp">Upgrade nodes</button></div>
+    <p class="bwmsg" id="imgMsg" role="status"></p></form>`;
+}
+function wireImageBox() {
+  const msg = (cls, t) => { $("imgMsg").className = "bwmsg " + cls; $("imgMsg").textContent = t; };
+  const pull = () => runAction("Download image", {action: "pull_image"}).catch(e => info("Download image", e.message));
+  $("imgForm").onsubmit = async e => {
+    e.preventDefault(); const v = $("c-image").value.trim(), changed = v !== CFG.server.image;
+    try { await api("/api/config", {server: {image: v}}); CFG.server.image = v; msg("ok", "Saved."); await refresh(); }
+    catch (err) { return msg("bad", err.message); }
+    if (changed) ask({title: "Download the new image?", text: `Saved ${v}. Download it now? Running nodes keep their current image until you click Upgrade nodes.`, run: pull});
+  };
+  $("imgPull").onclick = pull;
+  $("imgUp").onclick = () => { const n = S.slots.filter(x => x.container !== "none" && x.image_current !== true);
+    if (!n.length) return info("Upgrade nodes", "Every node already runs the image in Settings.");
+    ask({title: "Upgrade nodes", text: `Re-creates ${n.map(x => x.name).join(", ")} on ${CFG.server.image}, one at a time. Each node is offline for a minute or two while it restarts; keys and data stay. Stopped nodes are left stopped.`, type: "upgrade", danger: true,
+      run: () => runAction("Upgrade nodes", {action: "upgrade_nodes"})}); };
+}
+async function loadSsh() {
+  try { const r = await api("/api/sshkeys"); $("sshList").innerHTML = r.keys.length ? `<ul>${r.keys.map(k => `<li><span class="cmd">${esc(k.type)} …${esc(k.end)}</span> ${esc(k.comment)}</li>`).join("")}</ul>` : "No SSH keys yet. Password login is the only way in."; }
+  catch (e) { $("sshList").textContent = e.message; }
+}
+
+/* ---------------------------------------------------------------- export and import backups */
+const stampText = st => st.replace(/^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z$/, "$1-$2-$3 $4:$5 UTC");
+const SOURCE = {auto: "Automatic", purge: "Before a purge", export: "Exported", import: "Imported"};
+const backupLabel = b => `${stampText(b.stamp)} · ${SOURCE[b.source] || b.source}${b.source === "import" && b.server ? ` from ${b.server}` : ""} · ${Object.keys(b.nodes).length} node${Object.keys(b.nodes).length === 1 ? "" : "s"}`;
+async function getBackups() { return (await api("/api/backups")).backups; }
+/* Download through fetch, so an error shows as a message instead of a broken file. */
+async function download(url) {
+  const r = await fetch(url);
+  if (r.status === 401) { location.replace("/"); return new Promise(() => {}); }
+  if (!r.ok) { let m = `The panel answered ${r.status}.`; try { m = (await r.json()).error || m; } catch {} throw new Error(m); }
+  const name = (/filename="([^"]+)"/.exec(r.headers.get("Content-Disposition") || "") || [])[1] || "xeqm-keys.tar.gz";
+  const a = document.createElement("a"); a.href = URL.createObjectURL(await r.blob()); a.download = name; document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  return name;
+}
+async function loadBackups() {
+  $("pg").innerHTML = `<div class="tiles"><button class="tile" id="bkExport"><b>Export keys</b><span>Checks every node's keys, then downloads them to this computer as one small file</span></button><button class="tile" id="bkKeys"><b>Key backup on this server</b><span>Saves a checked copy here only. One is also made every day and before a purge</span></button></div>
+    <p class="small muted">The file holds each node's key_ed25519 and key_bls, which is the node's identity. Keep it private and somewhere safe. Bring it back with Set up &gt; Import backup, on this server or a new one.</p>
+    <h3 class="sec-title">Key backups on this server</h3><div id="bkTable" class="muted">Loading…</div>
+    <h3 class="sec-title">Blockchain</h3><p class="small muted">Download a synced blockchain so a new server does not sync from zero. Bring it back with Set up &gt; Import backup.</p><div id="chainBox" class="muted">Loading…</div>`;
+  chainSection();
+  $("bkExport").onclick = async () => { try { toast("Preparing the file…"); const n = await download("/api/export"); toast(`Downloaded ${n}`); loadBackups(); } catch (e) { info("Export backup", e.message); } };
+  $("bkKeys").onclick = () => runAction("Key backup", {action: "key_backup"}).catch(e => info("Key backup", e.message));
+  let list; try { list = await getBackups(); } catch (e) { $("bkTable").innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
+  if (!$("bkTable")) return;
+  $("bkTable").innerHTML = list.length ? `<div class="scrollx"><table class="keys"><thead><tr><th>Time</th><th>Kind</th><th>Nodes</th><th></th></tr></thead><tbody>${list.map((b, i) => `<tr><td>${esc(stampText(b.stamp))}</td><td>${esc(SOURCE[b.source] || b.source)}${b.source === "import" ? `<br><span class="small muted">${esc(b.file)}${b.server ? ` (from ${esc(b.server)})` : ""}</span>` : ""}</td><td>${Object.keys(b.nodes).map(esc).join(", ")}</td><td class="nowrap"><button class="btn" data-dl="${i}">Download</button> <button class="btn bad" data-del="${i}">Delete</button></td></tr>`).join("")}</tbody></table></div>`
+    : `<p class="muted">None yet.</p>`;
+  $("bkTable").querySelectorAll("[data-dl]").forEach(b => b.onclick = async () => { try { toast(`Downloaded ${await download(`/api/export?stamp=${list[+b.dataset.dl].stamp}`)}`); } catch (e) { info("Download", e.message); } });
+  $("bkTable").querySelectorAll("[data-del]").forEach(b => b.onclick = () => { const x = list[+b.dataset.del];
+    ask({title: "Delete backup", text: `Deletes the backup from ${stampText(x.stamp)} (${Object.keys(x.nodes).join(", ")}) from this server. Files you downloaded are not touched.`, type: "delete", danger: true,
+      run: async (v, c) => { await api("/api/backup/delete", {stamp: x.stamp, confirm: c}); shut(); toast("Deleted"); loadBackups(); }}); });
+}
+function toBase64(buf) { const u = new Uint8Array(buf); let s = ""; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); }
+async function importPage(select = "") {
+  const opts = (list, sel) => list.map(([v, l]) => `<option value="${esc(v)}" ${String(v) === String(sel) ? "selected" : ""}>${esc(l)}</option>`).join("");
+  const empty = SLOTS.filter(n => !slot(n).keys && slot(n).container === "none");
+  let list = [];
+  try { list = (await getBackups()).filter(b => Object.keys(b.nodes).length); } catch (e) { $("pg").innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
+  if (T[cur].page !== "import" || !$("pg")) return;
+  const pick = select || (list.find(b => b.source === "import") || list[0] || {}).stamp || "";
+  const backups = list.length ? opts([["", "Choose"], ...list.map(b => [b.stamp, backupLabel(b)])], pick) : `<option value="">No backups yet: import a file first</option>`;
+  const nodesOf = st => { const b = list.find(x => x.stamp === st); return b ? Object.entries(b.nodes).sort() : []; };
+  $("pg").innerHTML = `<div class="bwgrid">
+    <div id="chainIn" class="bwgrid-sub"></div>
+    <form class="bwbox" id="imForm"><h3>2. Upload keys</h3>
+      <p class="small">Choose a file you downloaded with Server &gt; Export backup, from this server or another one. It is checked, then saved here as a backup. No node is changed yet.</p>
+      <div class="fields"><div class="fld"><label for="imFile">Key backup file (.tar.gz)</label><input type="file" id="imFile" accept=".gz,.tgz,application/gzip"></div></div>
+      <div class="row"><button class="btn go">Import</button></div><p class="bwmsg" id="imMsg" role="status"></p></form>
+    <form class="bwbox" id="raForm"><h3>3. Restore all nodes</h3>
+      <p class="small">Puts every node of the backup back into its own slot: sn01 into sn01, and so on. Slots already in use are skipped. Then start them with Set up &gt; Start restored nodes.</p>
+      <div class="fields"><div class="fld wide"><label for="raPick">Backup</label><select id="raPick">${backups}</select></div></div>
+      <div class="row"><button class="btn bad">Restore all</button></div><p class="bwmsg" id="raMsg" role="status"></p></form>
+    <form class="bwbox" id="rsForm"><h3>Or restore one node</h3>
+      <p class="small">Puts one node's keys into an empty slot of your choice. Then start it with New node.</p>
+      <div class="fields">
+        <div class="fld wide"><label for="rsPick">Backup</label><select id="rsPick">${backups}</select></div>
+        <div class="fld"><label for="rsFrom">Node</label><select id="rsFrom"></select></div>
+        <div class="fld"><label for="rsTo">Into slot</label><select id="rsTo">${opts([["", "Choose"], ...empty.map(n => [n, sn(n)])], restorePick.to)}</select></div></div>
+      <div class="row"><button class="btn bad">Restore</button></div><p class="bwmsg" id="rsMsg" role="status"></p></form></div>`;
+  const say = (id, cls, t) => { $(id).className = "bwmsg " + cls; $(id).textContent = t; };
+  chainImportBoxes();
+  const fillNodes = () => { $("rsFrom").innerHTML = opts(nodesOf($("rsPick").value).map(([s, pk]) => [s, `${s}${pk ? "  " + short(pk) : ""}`]), ""); };
+  $("rsPick").onchange = fillNodes; fillNodes();
+  $("imForm").onsubmit = async e => { e.preventDefault(); const f = $("imFile").files[0];
+    if (!f) return say("imMsg", "bad", "Choose a file first.");
+    if (f.size > 1000000) return say("imMsg", "bad", "That file is too large to be a key backup.");
+    say("imMsg", "", "Checking…");
+    try { const r = await api("/api/import", {name: f.name, data: toBase64(await f.arrayBuffer())});
+      toast(`Imported ${Object.keys(r.nodes).length} node${Object.keys(r.nodes).length === 1 ? "" : "s"}`);
+      await importPage(r.stamp);
+      say("imMsg", "ok", `Imported ${Object.keys(r.nodes).join(", ")}.${r.damaged.length ? ` Left out, damaged: ${r.damaged.join(", ")}.` : ""} Now restore them below.`);
+    } catch (err) { say("imMsg", "bad", err.message); } };
+  $("raForm").onsubmit = e => { e.preventDefault(); const st = $("raPick").value, names = nodesOf(st).map(x => x[0]);
+    if (!names.length) return say("raMsg", "bad", "Choose a backup.");
+    const inUse = names.filter(s => { const x = slot(+s.slice(2)); return x.keys || x.container !== "none"; });
+    ask({title: "Restore all", danger: true, type: "restore all",
+      text: `Copies the keys of ${names.join(", ")} from the backup of ${stampText(st)} into the same slots.${inUse.length ? ` ${inUse.join(", ")} ${inUse.length > 1 ? "are" : "is"} in use here and will be skipped.` : ""} Start them afterwards, only once they are stopped on their old server.`,
+      run: (v, c) => runAction("Restore all", {action: "restore_all", params: {stamp: st}, confirm: c})}); };
+  $("rsForm").onsubmit = e => { e.preventDefault(); const st = $("rsPick").value, from = $("rsFrom").value, to = +$("rsTo").value;
+    if (!st || !from || !to) return say("rsMsg", "bad", "Choose a backup, a node and a slot.");
+    ask({title: `Restore into ${sn(to)}`, text: `Copies the keys of ${from} from the backup of ${stampText(st)} into ${sn(to)}. Start it afterwards with New node, only once it is stopped on its old server.`, type: `restore ${sn(to)}`, danger: true,
+      run: (v, c) => runAction(`Restore ${sn(to)}`, {action: "restore", params: {stamp: st, from, to}, confirm: c})}); };
+}
+
+/* ---------------------------------------------------------------- blockchain export and import */
+const gib = b => (b / 1024 ** 3).toFixed(1) + " GiB";
+const chainLabel = c => `${stampText(c.name.slice(6, 22))} · ${c.source === "import" ? "Uploaded" : `Exported from ${c.node}`}${c.height ? ` · height ${num(c.height)}` : ""} · ${gib(c.size)}`;
+const chainStats = (k = S.keeper) => k && k.size ? `Master · ${gib(k.size)} · ${parkedSync(k).text}` : "Master has no blockchain yet";
+async function chainSection() {
+  const el = $("chainBox"); if (!el) return;
+  let r; try { r = await api("/api/chains"); } catch (e) { el.innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
+  if (!$("chainBox")) return;
+  el.className = "";
+  el.innerHTML = `<div class="tiles"><button class="tile" id="chExport"><b>Export blockchain</b><span id="chStats">${esc(chainStats())}</span></button></div>
+    <p class="small muted">Packs master's blockchain into a file on this server, to download. Master is stopped for a few minutes while it is read, then started again. Master holds the one blockchain: export it here, upload it into master on a new server, and every node copies it from master. Only the newest export is kept. Free disk on this server: ${gib(r.free)}.</p>
+    ${r.chains.length ? `<div class="scrollx"><table class="keys"><thead><tr><th>Blockchain file</th><th>Size</th><th></th></tr></thead><tbody>${r.chains.map(c => `<tr><td>${esc(chainLabel(c))}</td><td>${gib(c.size)}</td><td class="nowrap"><a class="btn" href="/api/chain/file?name=${encodeURIComponent(c.name)}" download>Download</a> <button class="btn bad" data-chdel="${esc(c.name)}">Delete</button></td></tr>`).join("")}</tbody></table></div>
+      <p class="small muted">The download runs in your browser's download list and can be resumed there if it stops.</p>` : `<p class="muted">No blockchain files on this server.</p>`}`;
+  $("chExport").onclick = () => {
+    const k = S.keeper;
+    if (!(k && k.size)) return info("Export blockchain", "Master has no blockchain yet. Start it in Set up > Master and let it sync first.");
+    ask({title: "Export blockchain", text: `Packs master's blockchain (${parkedSync(k).text}, ${gib(k.size)}) into a file on this server, to download. Master is stopped while it is read (a few minutes) and started again right after. It replaces the previous export. Needs free disk about the size of the chain.`,
+      run: () => runAction("Export blockchain", {action: "chain_export"})});
+  };
+  el.querySelectorAll("[data-chdel]").forEach(b => b.onclick = () => ask({title: "Delete blockchain file", text: `Deletes ${b.dataset.chdel} from this server. Nodes are not touched.`, type: "delete", danger: true,
+    run: async (v, c) => { await api("/api/chain/delete", {name: b.dataset.chdel, confirm: c}); shut(); toast("Deleted"); chainSection(); }}));
+}
+/* Upload in pieces. If the connection drops, Upload again with the same file carries on where it stopped. */
+const PIECE = 64 * 1024 * 1024;
+let uploading = false;
+async function sendPiece(file, offset) {
+  const end = Math.min(offset + PIECE, file.size);
+  const url = `/api/chain/upload?name=${encodeURIComponent(file.name)}&total=${file.size}&offset=${offset}`;
+  for (let tryNo = 1; ; tryNo++) {
+    try {
+      const r = await fetch(url, {method: "POST", headers: {"Content-Type": "application/octet-stream", "X-XEQM-Panel": "1"}, body: file.slice(offset, end)});
+      if (r.status === 401) { location.replace("/"); return new Promise(() => {}); }
+      const j = await r.json().catch(() => ({error: `The panel answered ${r.status}.`}));
+      if (r.ok && !j.error) return j;
+      if (r.status === 400 && j.error && !/did not arrive|failed/i.test(j.error)) throw Object.assign(new Error(j.error), {final: true});
+      throw new Error(j.error || `The panel answered ${r.status}.`);
+    } catch (e) { if (e.final || tryNo >= 5) throw e; await new Promise(ok => setTimeout(ok, 3000 * tryNo)); }
+  }
+}
+async function chainImportBoxes() {
+  const el = $("chainIn"); if (!el) return;
+  let r; try { r = await api("/api/chains"); } catch (e) { el.innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
+  if (!$("chainIn")) return;
+  const up = r.upload, opts = (list, sel) => list.map(([v, l]) => `<option value="${esc(v)}" ${v === sel ? "selected" : ""}>${esc(l)}</option>`).join("");
+  el.innerHTML = `<form class="bwbox" id="cuForm"><h3>1. Upload blockchain into master</h3>
+      <p class="small">Do this first. Optional, but master then only syncs the blocks since the export, not the whole chain (about an hour or more). Choose a blockchain file you downloaded with Server &gt; Export backup. When it has arrived it goes into master, which starts and keeps it up to date. Nodes then copy it from master when they are created, or with Control &gt; Sync with master. Free disk here: ${gib(r.free)}.</p>
+      ${up && !uploading ? `<p class="small err">An upload of ${esc(up.name)} stopped at ${Math.floor(up.size * 100 / up.total)}%. Choose the same file and Upload to carry on, or <a href="#" id="cuDrop">discard it</a>.</p>` : ""}
+      <div class="fields"><div class="fld wide"><label for="cuFile">Blockchain file (.tar)</label><input type="file" id="cuFile" accept=".tar,application/x-tar"></div></div>
+      <div class="bar" id="cuBar" hidden><i class="good" style="width:0%"></i></div>
+      <div class="row"><button class="btn go" ${uploading ? "disabled" : ""}>Upload</button></div><p class="bwmsg" id="cuMsg" role="status"></p></form>`;
+  const say = (id, cls, t) => { $(id).className = "bwmsg " + cls; $(id).textContent = t; };
+  if ($("cuDrop")) $("cuDrop").onclick = async e => { e.preventDefault(); await api("/api/chain/delete", {name: "upload", confirm: "delete"}); chainImportBoxes(); };
+  $("cuForm").onsubmit = async e => { e.preventDefault(); const f = $("cuFile").files[0];
+    if (!f) return say("cuMsg", "bad", "Choose a file first.");
+    if (f.size > r.free + (up ? up.size : 0) - 2 * 1024 ** 3) return say("cuMsg", "bad", `Not enough free disk: the file is ${gib(f.size)}.`);
+    let offset = up && up.name === f.name.replace(/[^A-Za-z0-9._ -]/g, "").slice(0, 120) && up.total === f.size ? up.size : 0;
+    uploading = true; $("cuForm").querySelector("button").disabled = true; $("cuBar").hidden = false;
+    const bar = $("cuBar").firstElementChild, t0 = Date.now(), start = offset;
+    try {
+      while (offset < f.size) {
+        const j = await sendPiece(f, offset);
+        if (j.resume !== undefined) { offset = j.resume; continue; }
+        offset = j.size;
+        const pct = Math.floor(offset * 100 / f.size), mbs = (offset - start) / 1048576 / Math.max(1, (Date.now() - t0) / 1000);
+        bar.style.width = pct + "%";
+        if ($("cuMsg")) say("cuMsg", "", `${pct}% · ${gib(offset)} of ${gib(f.size)} · ${mbs.toFixed(1)} MiB/s · about ${Math.ceil((f.size - offset) / 1048576 / Math.max(mbs, 0.1) / 60)} min left. Keep this page open.`);
+        if (j.done) { uploading = false; toast("Blockchain uploaded and checked");
+          runAction("Load into master", {action: "keeper_load", params: {name: j.name}}).catch(e => info("Master", e.message));
+          await chainImportBoxes(); return; }
+      }
+    } catch (err) { uploading = false; if ($("cuMsg")) { say("cuMsg", "bad", `${err.message} Choose the same file and Upload again to carry on.`); $("cuForm").querySelector("button").disabled = false; } }
+    uploading = false;
+  };
+}
+
+/* ---------------------------------------------------------------- SSL certificate */
+const KIND = {selfsigned: ["warn", "Self-signed", "Encrypted, but browsers warn because no one vouches for it."],
+  letsencrypt: ["good", "Trusted · Let's Encrypt", "Browsers trust it: no warning, normal padlock."],
+  staging: ["warn", "Test certificate", "From Let's Encrypt's staging server: it proves the setup works, but browsers do not trust it."]};
+const left = s => s == null ? "" : s <= 0 ? "expired" : s < 2 * 86400 ? `in ${Math.max(1, Math.round(s / 3600))} hours` : `in ${Math.round(s / 86400)} days`;
+async function loadSSL() {
+  let r; try { r = await api("/api/ssl"); } catch (e) { $("pg").innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
+  if (T[cur].page !== "ssl" || !$("pg")) return;
+  const k = KIND[r.kind] || KIND.selfsigned, c = r.cert || {}, le = r.kind !== "selfsigned";
+  const kv = rows => `<dl class="kv">${rows.map(([n, v]) => `<dt>${esc(n)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>`;
+  $("pg").innerHTML = `<div class="bwgrid"><div class="bwbox" id="sslBox"><h3>Current certificate <span class="pill ${k[0]}">${k[1]}</span></h3>
+      <p class="small">${k[2]}</p>
+      ${kv([["For", (c.ips || []).join(", ") || "-"], ["Issued by", (c.issuer || "-").replace(/^.*CN\s*=\s*/, "")],
+            ["Expires", c.ends ? `${c.ends.slice(0, 16).replace("T", " ")} UTC (${left(c.left)})` : "-"],
+            ...(le ? [["Renews by itself", !r.autorenew ? "no, stopped" : r.renew_timer && r.renew_hook ? "yes, about every 3 days" : "not set up: get the certificate again"]] : []),
+            ...(r.certbot ? [["Certbot", r.certbot]] : [])])}
+    </div>
+    <div class="bwbox"><h3>Change it</h3>
+      ${le && !r.autorenew ? `<p class="gate">Automatic renewal is stopped. This certificate expires ${esc(left(c.left))}; after that browsers show an expired-certificate error.</p>` : ""}
+      ${r.acme_ready ? "" : `<p class="gate">Apache is not ready for the Let's Encrypt check yet. Run sudo ./init.sh again in the panel folder.</p>`}
+      <div class="row"><button class="btn go" id="sslGet" ${r.acme_ready ? "" : "disabled"}>${r.kind === "letsencrypt" ? "Get it again" : "Get a trusted certificate"}</button>
+        <button class="btn" id="sslTest" ${r.acme_ready ? "" : "disabled"}>Test first</button>
+        ${le ? (r.autorenew ? `<button class="btn" id="sslStop">Stop auto renewal</button>` : `<button class="btn go" id="sslOn">Turn auto renewal on</button>`) : ""}
+        ${le ? `<button class="btn bad" id="sslSelf">Use self-signed</button>` : ""}</div>
+      <p class="small muted">Let's Encrypt gives a free certificate for this server's IP address (${esc(r.ip || "not set")}), no domain name needed. It checks the server over port 80, so that port must be open. Certificates for an IP last 6 days; Certbot renews them on its own and reloads Apache. Let's Encrypt allows 5 certificates a week for the same IP, so use <b>Test first</b> when trying things: it uses their test server, which does not count.</p></div></div>`;
+  $("sslGet").onclick = () => ask({title: "Get a trusted certificate", type: "get certificate",
+    text: `Installs Certbot if needed, asks Let's Encrypt for a certificate for ${r.ip}, and switches the panel to it. If anything fails, the current certificate stays. This counts toward the limit of 5 a week for this IP.`,
+    run: (v, cf) => runAction("SSL certificate", {action: "ssl_issue", params: {staging: false}, confirm: cf})});
+  $("sslTest").onclick = () => ask({title: "Test certificate",
+    text: `Gets an untrusted test certificate from Let's Encrypt's staging server and switches the panel to it, to prove the setup works. Browsers keep warning until you get the trusted one. Does not count toward the weekly limit.`,
+    run: () => runAction("SSL test certificate", {action: "ssl_issue", params: {staging: true}})});
+  if ($("sslStop")) $("sslStop").onclick = () => ask({title: "Stop auto renewal", type: "stop renewal", danger: true,
+    text: `Certbot stops renewing this certificate. It is a 6-day certificate and expires ${left(c.left)}; after that browsers show an expired-certificate error until you turn renewal on again, get a new certificate, or switch to self-signed.`,
+    run: (v, cf) => runAction("SSL auto renewal off", {action: "ssl_autorenew", params: {on: false}, confirm: cf})});
+  if ($("sslOn")) $("sslOn").onclick = () => runAction("SSL auto renewal on", {action: "ssl_autorenew", params: {on: true}}).catch(e => info("SSL", e.message));
+  if ($("sslSelf")) $("sslSelf").onclick = () => ask({title: "Use the self-signed certificate", type: "self-signed", danger: true,
+    text: "Switches the panel back to its own self-signed certificate and removes the Let's Encrypt one, so it is no longer renewed. Browsers warn again.",
+    run: (v, cf) => runAction("Self-signed certificate", {action: "ssl_selfsigned", confirm: cf})});
+}
+
+/* ---------------------------------------------------------------- tip the developer */
+/* The panel never sends coins and never holds wallet keys: this page only shows the address and a command to paste
+   into your own wallet. TIP.test marks a made-up address for testing. It has 0s in it, which an XEQM address never
+   has, so a wallet refuses it. Replace it with the real address (and set test to false) before release. */
+const TIP = {address: "XEQMTestTipAddress000NotReal000DoNotSend000ReplaceBeforeRelease0000000000000000000000000", test: true, amounts: [50, 100, 250, 500]};
+function copyText(text, what) {
+  const done = () => toast(`Copied ${what}`), fail = () => toast("Copy is not allowed here. Select the text and press Ctrl+C.");
+  if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(text).then(done, fail); else fail();
+}
+function tipPage() {
+  let amount = TIP.amounts[1];
+  $("pg").innerHTML = `${TIP.test ? `<p class="gate">Test address: this is a made-up address for trying the page, not the developer's real one. A wallet refuses it. Do not try to send anything to it.</p>` : ""}
+    <div class="bwgrid">
+      <div class="bwbox"><h3>Developer address</h3><p class="tipline" id="tipAddr">${esc(TIP.address)}</p>
+        <div class="row"><button class="btn" id="tipCopyA">Copy address</button></div></div>
+      <div class="bwbox"><h3>Amount</h3><div class="row" id="tipAmts">${TIP.amounts.map(a => `<button class="btn" data-tip="${a}">${num(a)} XEQM</button>`).join("")}</div>
+        <div class="fields"><div class="fld"><label for="tipAmt">Or your own amount (XEQM)</label><input type="text" id="tipAmt" inputmode="decimal" autocomplete="off" spellcheck="false"></div></div>
+        <p class="small">Paste this into your wallet (xeqm-wallet-cli), then confirm it there:</p><p class="tipline" id="tipCmd"></p>
+        <div class="row"><button class="btn go" id="tipCopyC">Copy command</button></div><p class="bwmsg" id="tipMsg" role="status"></p></div></div>
+    <p class="small muted">The panel never sends coins and never holds your wallet's keys. A tip is a normal payment from your own wallet and only happens if you send it there. Before you pay, check that the address matches the one published on the project page.</p>`;
+  const show = () => {
+    $("tipAmts").querySelectorAll("[data-tip]").forEach(b => b.classList.toggle("go", +b.dataset.tip === amount));
+    $("tipCmd").textContent = amount ? `transfer ${TIP.address} ${amount}` : "Choose an amount.";
+  };
+  $("tipAmts").querySelectorAll("[data-tip]").forEach(b => b.onclick = () => { amount = +b.dataset.tip; $("tipAmt").value = ""; $("tipMsg").textContent = ""; show(); });
+  $("tipAmt").oninput = () => { const v = $("tipAmt").value.trim();
+    if (!v) { amount = TIP.amounts[1]; $("tipMsg").textContent = ""; return show(); }
+    const ok = /^\d{1,9}(\.\d{1,9})?$/.test(v) && +v > 0;
+    $("tipMsg").className = "bwmsg " + (ok ? "" : "bad"); $("tipMsg").textContent = ok ? "" : "Enter an amount like 75 or 12.5.";
+    amount = ok ? +v : 0; show(); };
+  $("tipCopyA").onclick = () => copyText(TIP.address, "address");
+  $("tipCopyC").onclick = () => amount ? copyText($("tipCmd").textContent, "command") : toast("Choose an amount first.");
+  show();
+}
+
+/* ---------------------------------------------------------------- events and refresh */
+document.addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b) return;
+  if (b.dataset.group) { cur = last[+b.dataset.group]; render(true); $("tabs").querySelector('[aria-selected="true"]').focus(); }
+  else if (b.dataset.tab) { cur = +b.dataset.tab; render(true); document.querySelector('.subs [aria-pressed="true"]').focus(); }
+  else if (b.id === "startRestored") {
+    if (masterGate("Start restored nodes")) return;
+    const rs = SLOTS.filter(i => slot(i).restored && slot(i).container === "none");
+    ask({title: "Start restored nodes", danger: true, type: "start restored", fields: chainField() ? [chainField()] : [],
+      text: `Creates and starts ${rs.map(sn).join(", ")} with their restored keys. Each node is first checked against the network and is not started if its keys are still active on another server. Only continue once these nodes are stopped on their old server.`,
+      run: (v, c) => runAction("Start restored nodes", {action: "create", slot: "all", params: {restored: true, chain: v.chain || "none"}, confirm: c})});
+  }
+  else if (b.dataset.parked) { parkedAction(b.dataset.parked); }
+  else if (b.dataset.goto) { cur = T.findIndex(t => t.tab === b.dataset.goto); render(true); }
+  else if (b.dataset.view) { view = b.dataset.view; loadSettings(); }
+  else if (b.dataset.slot) {
+    const n = +b.dataset.slot, x = slot(n);
+    if (x.container !== "none") { cur = T.findIndex(t => t.tab === "General status"); render(true); return; }
+    stopPolling(false); $("scT").textContent = `Slot ${n} (${sn(n)})`; $("scState").hidden = true; $("scOut").hidden = true;
+    $("scBody").innerHTML = `<p>${x.keys ? `This slot has restored keys (${esc(short(x.pubkey))}). Start it with New node.` : "Add a node to this slot."}</p>`;
+    btns([["Cancel", "", shut], ["Import backup", "", () => { shut(); cur = T.findIndex(t => t.tab === "Import backup"); restorePick.to = n; render(true); }],
+      ["New node", "go", () => { shut(); cur = T.findIndex(t => t.tab === "New node"); render(true); nodeCard(String(n)); }]]);
+    open();
+  }
+  else if (b.dataset.card !== undefined) { T[cur].list ? listCard(+b.dataset.card) : nodeCard(b.dataset.card); }
+});
+/* The logo and title go back to the Set up home page. */
+document.querySelectorAll(".home").forEach(a => a.onclick = e => { e.preventDefault(); cur = 0; render(true); window.scrollTo(0, 0); });
+$("dlg").addEventListener("cancel", () => stopPolling(true));
+$("logout").onclick = async () => { try { await api("/api/logout", {}); } catch {} location.replace("/"); };
+async function refresh() {
+  try { S = await api("/api/status"); render(false); if ($("chStats")) $("chStats").textContent = chainStats(); }
+  catch (e) { $("host").textContent = "Panel not answering: " + e.message; }
+}
+(async () => { await refresh(); render(true); setInterval(refresh, 15000); })();

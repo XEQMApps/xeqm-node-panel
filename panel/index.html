@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>XEQM Nodes</title>
+<link rel="icon" href="logo.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top"><div class="in"><a class="home" href="#" title="Set up home" aria-hidden="true" tabindex="-1"><img alt="" src="logo.png"></a><div class="brand"><h1><a class="home" href="#" title="Set up home">XEQM Nodes</a></h1><span class="sample" id="host"></span></div><dl class="info" id="info" aria-label="This server"></dl><button class="btn" id="logout" type="button">Log out</button></div></header>
+<div class="in tabs" id="tabs" role="tablist" aria-label="Main sections"></div>
+<main class="in" id="main"><p class="muted">Loading…</p></main>
+<dialog id="dlg" class="screen" aria-labelledby="scT">
+  <div class="sc-head"><h2 id="scT"></h2><span class="pill idle" id="scState"></span></div>
+  <div id="scBody"></div>
+  <pre id="scOut" class="term" hidden role="log" tabindex="0"></pre>
+  <div class="row" id="scBtns"></div>
+</dialog>
+<div class="toast" id="toast" role="status" hidden></div>
+<script src="app.js"></script>
+</body>
+</html>

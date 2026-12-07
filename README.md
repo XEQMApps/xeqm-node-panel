@@ -9,7 +9,9 @@ A web control panel for running up to 12 XEQM service nodes on one Ubuntu 24.04 
 
 ## Install
 
-Log in to the server over SSH as root, then run:
+**No command line?** Follow the online tutorial at **[xeqm.app/panel.html](https://xeqm.app/panel.html)**. It walks you through renting a server and installing the panel from your browser, without SSH.
+
+**With SSH:** log in to the server as root, then run:
 
 ```
 cd /root

@@ -54,8 +54,16 @@ function syncState(x) {
 }
 /* The pills of a node box: sync (running nodes) and status. */
 function pills(x) {
-  const s = syncState(x), p = pill(x);
-  return `<span class="pills">${s ? `<span class="pill ${s[0]}" title="${esc(s[3])}">${s[1]}</span>` : ""}${p ? `<span class="pill ${p[0]}">${p[1]}</span>` : ""}</span>`;
+  const s = syncState(x), p = pill(x), r = srPill(x);
+  return `<span class="pills">${s ? `<span class="pill ${s[0]}" title="${esc(s[3])}">${s[1]}</span>` : ""}${p ? `<span class="pill ${p[0]}">${p[1]}</span>` : ""}${r}</span>`;
+}
+/* Session Router: a node counts as connected when it heard from its relay recently (get_info last_session_router_ping). */
+const srOn = () => !!(S && S.session_router && S.session_router.on);
+const srConnected = x => srOn() && x.container === "running" && x.sr_ping != null && x.sr_ping < S.session_router.fresh;
+function srPill(x) {
+  if (!srOn() || x.container !== "running") return "";
+  return srConnected(x) ? `<span class="pill good" title="Session Router relay connected (last ping ${x.sr_ping} s ago)">SR</span>`
+    : `<span class="pill warn" title="${x.sr === "running" ? "Relay running, waiting for its first ping to the node" : "No relay yet: it starts within a minute"}">SR waiting</span>`;
 }
 const used = x => x.container !== "none" || x.keys || x.data;
 const RULES = {
@@ -174,7 +182,7 @@ function parkedPanel() {
     <p class="small">The one copy of the blockchain that syncs from the network. New nodes copy it before they start, so they only sync the last few blocks. New nodes can be started once master is synced.</p>
     ${k ? `${ps.pct !== null ? bar(ps.pct, ps.synced ? "good" : "warn") : ""}<p class="small muted">${esc(ps.text)} · ${bytes(k.size)}${k.image_current === false && k.state !== "none" ? ` · <span class="err">older image</span>` : ""}</p>` : ""}
     <div class="row">${running ? `<button class="btn" data-parked="stop">Stop</button>` : `<button class="btn go" data-parked="start">${k ? "Start" : "Start master"}</button>`}
-      <button class="btn" data-parked="seed">Fill from a node</button><button class="btn" data-goto="Import backup">Upload a blockchain</button>${k ? `<button class="btn bad" data-parked="remove">Remove</button>` : ""}</div></div>`;
+      <button class="btn" data-parked="seed">Sync a node</button><button class="btn" data-goto="Import backup">Upload XEQM blockchain</button>${k ? `<button class="btn bad" data-parked="remove">Remove</button>` : ""}</div></div>`;
 }
 function parkedAction(a) {
   if (a === "start") return runAction("Start master", {action: "keeper_start"}).catch(e => info("Master", e.message));
@@ -183,11 +191,11 @@ function parkedAction(a) {
     run: (v, c) => runAction("Remove master", {action: "keeper_remove", confirm: c})});
   if (a === "seed") {
     const src = SLOTS.map(slot).filter(x => x.data);
-    if (!src.length) return info("Fill from a node", "No node has a blockchain yet.");
+    if (!src.length) return info("Sync a node", "No node has a blockchain yet.");
     const h = x => (x.rpc ? x.height : x.last_height) || 0, best = [...src].sort((a, b) => h(b) - h(a))[0];
-    return ask({title: "Fill master from a node", fields: [["from", "Copy from", String(best.n), src.map(x => [x.n, `${sn(x.n)} · ${h(x) ? `height ${num(h(x))}` : "height not known"}`])]],
+    return ask({title: "Sync master from a node", fields: [["from", "Copy from", String(best.n), src.map(x => [x.n, `${sn(x.n)} · ${h(x) ? `height ${num(h(x))}` : "height not known"}`])]],
       text: "Replaces master with a copy of this node's chain, then starts it. The node is stopped while it is read (a few minutes) and started again right after.",
-      run: v => runAction("Fill master", {action: "keeper_seed", params: {from: +v.from}})});
+      run: v => runAction("Sync master from a node", {action: "keeper_seed", params: {from: +v.from}})});
   }
 }
 
@@ -203,7 +211,24 @@ function header() {
     ? `<div class="has-full"><dt>${k}</dt><dd tabindex="0" data-copy="${esc(t)}">${esc(v)}</dd><span class="full" role="tooltip">${esc(t)}<small>Click to copy</small></span></div>`
     : `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join("");
   if ($("info").innerHTML !== html) $("info").innerHTML = html;   // redraw only on change, so an open popup stays
+  const run = S.slots.filter(x => x.container === "running"), con = run.filter(srConnected), on = srOn();
+  const [cls, text, tip] = !on ? ["idle", "Off", "Not routing through Session Router. Click to turn it on."]
+    : !run.length ? ["warn", "On · no nodes running", "Each node gets its relay when it starts."]
+    : con.length === run.length ? ["good", `Routing · ${con.length} of ${run.length} connected`, "Every running node is connected to its Session Router relay."]
+    : ["warn", `${con.length} of ${run.length} connected`, "Some nodes have not heard from their relay yet. A new relay takes a minute or two."];
+  const sw = `<button type="button" class="switch" role="switch" aria-checked="${on}" aria-label="Session Router" id="srSw" title="${on ? "Turn Session Router off" : "Turn Session Router on"}"><span></span></button>
+    <div title="${esc(tip)}"><span class="srlabel">Session Router</span><span class="srstate"><i class="dot ${cls}"></i>${esc(text)}</span></div>`;
+  if ($("sr").innerHTML !== sw) $("sr").innerHTML = sw;
 }
+$("sr").addEventListener("click", e => { if (!e.target.closest("#srSw") || !S) return;
+  const on = srOn(), v = S.session_router.version, run = S.slots.filter(x => x.container === "running");
+  if (on) return ask({title: "Turn Session Router off", text: "Removes the Session Router relays. Nodes keep running and keep earning: XEQM does not require Session Router yet.",
+    run: () => runAction("Session Router off", {action: "session_router", params: {on: false}})});
+  ask({title: "Turn Session Router on", text: `Downloads Session Router ${v} (XEQM Labs' release, checked against a pinned checksum) and runs one relay next to each running node, on UDP ports 1191 to 1202. `
+    + `Nodes created by an older panel are re-created once so their relay can reach them: keys and data stay, each is offline for a minute or two. `
+    + `XEQM does not require Session Router yet (planned for HF23), so rewards and uptime do not depend on it.${run.length ? "" : " No nodes are running now: each gets its relay when it starts."}`,
+    run: () => runAction("Session Router on", {action: "session_router", params: {on: true}})});
+});
 $("info").addEventListener("click", e => { const d = e.target.closest("[data-copy]"); if (!d) return;
   const t = d.dataset.copy;
   (navigator.clipboard && window.isSecureContext ? navigator.clipboard.writeText(t) : Promise.reject()).then(() => toast("Copied " + t), () => toast(t)); });
@@ -235,7 +260,20 @@ function body(t) {
   const cards = SLOTS.map(n => { const x = slot(n), why = RULES[t.rule](x);
     return `<button class="tile" data-card="${n}" aria-label="${t.tab} ${n}" ${why ? `title="${sn(n)} ${why}"` : ""}><b class="num">${n}</b>${pills(x)}<span class="cmd ${t.danger ? "err" : ""}">${x.pubkey ? short(x.pubkey) : sn(n)}${x.note ? " · " + esc(x.note) : ""}</span>${hl(x)}</button>`; }).join("");
   const gate = t.action === "create" && !(S.master_ready && S.master_ready[0]) ? `<p class="gate">${esc(S.master_ready ? S.master_ready[1] : "")} <button class="btn" data-goto="Set up">Go to Master</button></p>` : "";
-  return `${gate}<div class="tiles">${cards}</div>${t.noAll ? "" : `<button class="btn all ${t.danger ? "bad" : "go"}" data-card="all">${t.all}</button>`}`;
+  return `${gate}${MASTER_LOGS[t.action] ? masterLogTile() : ""}<div class="tiles">${cards}</div>${t.noAll ? "" : `<button class="btn all ${t.danger ? "bad" : "go"}" data-card="all">${t.all}</button>`}`;
+}
+/* Master's logs, at the top of the three Logs pages. */
+const MASTER_LOGS = {stream: "stream", logs100: "100", logs200: "200"};
+function masterLogTile() {
+  const k = S.keeper, why = !k || k.state === "none" ? "has no container" : "";
+  return `<div class="tiles master-logs"><button class="tile" data-master-log="1" ${why ? `title="Master ${why}"` : ""}><b>Master</b>
+    <span class="pills"><span class="pill ${!k || k.state === "none" ? "idle" : k.state === "running" ? "good" : "warn"}">${!k || k.state === "none" ? "Not set up" : k.state === "running" ? "Running" : "Stopped"}</span></span>
+    <span class="cmd">master</span><span class="small muted">parked master node</span></button></div>`;
+}
+function masterLog() {
+  const t = T[cur], mode = MASTER_LOGS[t.action], k = S.keeper;
+  if (!k || k.state === "none") return info(`${t.tab}: master`, "Master has no container, so it has no logs. Start it in Set up > Master.");
+  runAction(`${t.tab}: master`, {action: "master_logs", params: {mode}}).catch(e => info(`${t.tab}: master`, e.message));
 }
 function setupPage() {
   const r = S.ready, chip = (ok, label, fix) => `<span class="pill ${ok ? "good" : "warn"}">${ok ? "✓" : "!"} ${label}</span>${ok || !fix ? "" : ` <button class="btn" data-goto="${fix}">Fix</button>`}`;
@@ -278,7 +316,7 @@ function ask({title, text, fields = [], type = "", danger = false, line = "", ru
 }
 async function runAction(title, body) {
   const r = await api("/api/action", body);
-  watch(r.job, title, body.action === "stream");
+  watch(r.job, title, body.action === "stream" || (body.action === "master_logs" && body.params.mode === "stream"));
 }
 /* Select all and Copy for the output window. Copy falls back to the older method if the clipboard API is not allowed. */
 function selectOut() { const r = document.createRange(); r.selectNodeContents($("scOut")); const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r); $("scOut").focus(); }
@@ -695,7 +733,7 @@ async function chainImportBoxes() {
   let r; try { r = await api("/api/chains"); } catch (e) { el.innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
   if (!$("chainIn")) return;
   const up = r.upload, opts = (list, sel) => list.map(([v, l]) => `<option value="${esc(v)}" ${v === sel ? "selected" : ""}>${esc(l)}</option>`).join("");
-  el.innerHTML = `<form class="bwbox" id="cuForm"><h3>1. Upload blockchain into master</h3>
+  el.innerHTML = `<form class="bwbox" id="cuForm"><h3>1. Upload XEQM master backup</h3>
       <p class="small">Do this first. Optional, but master then only syncs the blocks since the export, not the whole chain (about an hour or more). Choose a blockchain file you downloaded with Server &gt; Export backup. When it has arrived it goes into master, which starts and keeps it up to date. Nodes then copy it from master when they are created, or with Control &gt; Sync with master. Free disk here: ${gib(r.free)}.</p>
       ${up && !uploading ? `<p class="small err">An upload of ${esc(up.name)} stopped at ${Math.floor(up.size * 100 / up.total)}%. Choose the same file and Upload to carry on, or <a href="#" id="cuDrop">discard it</a>.</p>` : ""}
       <div class="fields"><div class="fld wide"><label for="cuFile">Blockchain file (.tar)</label><input type="file" id="cuFile" accept=".tar,application/x-tar"></div></div>
@@ -771,27 +809,36 @@ async function loadSSL() {
    The page then waits for the panel to come back on the new version and reloads. */
 const sinceCheck = t => { if (!t) return "never"; const s = Date.now() / 1000 - t;
   return s < 90 ? "just now" : s < 5400 ? `${Math.round(s / 60)} minutes ago` : s < 129600 ? `${Math.round(s / 3600)} hours ago` : `${Math.round(s / 86400)} days ago`; };
+const PANEL_VERSION = "Beta.1";   // shown in Server > Updates > About
+const DEV_SESSION_ID = "0595dab4204a0222e6dbcbe7fe837a67919123e6e3c0cec8f5233f543d7bff9f7b";   // the developer's Session messenger ID
 async function loadUpdates(fetch) {
   let r; try { [r, CFG] = await Promise.all([api("/api/updates" + (fetch ? "?fetch=1" : "")), api("/api/config")]); }
   catch (e) { if ($("pg")) $("pg").innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
   if (T[cur].page !== "updates" || !$("pg")) return;
   const c = r.commit || {}, kv = rows => `<dl class="kv">${rows.map(([n, v]) => `<dt>${esc(n)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>`;
-  const pill = !r.git || r.error ? `<span class="pill warn">Cannot update</span>` : r.update_running ? `<span class="pill warn">Updating…</span>`
+  const pill = !r.git || r.problem ? `<span class="pill warn">Cannot update</span>` : r.update_running ? `<span class="pill warn">Updating…</span>`
     : r.behind ? `<span class="pill warn">${r.behind} update${r.behind > 1 ? "s" : ""} available</span>` : r.restart_needed ? `<span class="pill warn">Restart needed</span>` : `<span class="pill good">Up to date</span>`;
-  const can = r.git && !r.error && !r.update_running && !r.changed.length && (r.behind || r.restart_needed);
-  $("pg").innerHTML = `<div class="bwgrid"><div class="bwbox" id="updBox"><h3>Panel ${pill}</h3>
-      ${r.error ? `<p class="gate">${esc(r.error)}</p>` : ""}${r.fetch_error ? `<p class="gate">${esc(r.fetch_error)}</p>` : ""}
+  const can = r.git && !r.problem && !r.update_running && !r.changed.length && (r.behind || r.restart_needed);
+  $("pg").innerHTML = `<div class="bwbox about" id="aboutBox"><h3>About</h3>
+      ${kv([["App", "XEQM Node Panel"], ["Built by", "PeerLabX"], ["Version", PANEL_VERSION], ...(r.git && c.hash ? [["Commit", `${c.hash} · ${(c.date || "").slice(0, 10)}`]] : [])])}
+      <p class="small"><b>Contact the developer</b> on <a href="https://getsession.org" target="_blank" rel="noopener noreferrer">Session</a>, the private messenger. Add this Session ID:</p>
+      <p class="tipline" id="devSession">${DEV_SESSION_ID}</p>
+      <div class="row"><button class="btn" type="button" id="devSessionCopy">Copy Session ID</button></div>
+      <p class="small">Source: <a href="https://github.com/XEQMApps/xeqm-node-panel" target="_blank" rel="noopener noreferrer">github.com/XEQMApps/xeqm-node-panel</a></p></div>
+    <div class="bwgrid"><div class="bwbox" id="updBox"><h3>Panel ${pill}</h3>
+      ${r.problem ? `<p class="gate">${esc(r.problem)}</p>` : ""}${r.fetch_error ? `<p class="gate">${esc(r.fetch_error)}</p>` : ""}
       ${r.git ? kv([["Version", `${c.hash || "-"} · ${(c.date || "").slice(0, 10)} · ${c.subject || ""}`],
         ...(r.restart_needed ? [["Running", `${r.running} (the files on disk are newer)`]] : []),
         ["Follows", r.upstream ? `${r.upstream} at ${r.remote}` : "-"], ["Last checked", sinceCheck(r.checked)],
         ...(r.ahead ? [["Own commits", `${r.ahead} not on GitHub`]] : [])]) : ""}
       ${r.new && r.new.length ? `<p class="small"><b>New on GitHub:</b></p><ul class="small">${r.new.map(x => `<li><span class="cmd">${esc(x.hash)}</span> ${esc(x.date.slice(0, 10))} ${esc(x.subject)}</li>`).join("")}</ul>${r.behind > r.new.length ? `<p class="small muted">and ${r.behind - r.new.length} older</p>` : ""}` : ""}
       ${r.changed && r.changed.length ? `<p class="gate">Panel files were changed on this server, so an update would replace them: ${esc(r.changed.join(", "))}. Undo them first: cd ${esc(r.folder)} &amp;&amp; git checkout -- .</p>` : ""}
-      <div class="row"><button class="btn" id="updCheck" ${r.git && !r.error ? "" : "disabled"}>Check for updates</button>
+      <div class="row"><button class="btn" id="updCheck" ${r.git && !r.problem ? "" : "disabled"}>Check for updates</button>
         <button class="btn go" id="updGo" ${can ? "" : "disabled"}>Update panel</button></div>
       <p class="small muted">Update panel pulls the newest version from GitHub and runs init.sh again, the same as <span class="cmd">git pull &amp;&amp; sudo ./init.sh</span> in ${esc(r.folder)}. Running nodes keep running; settings, keys and your login stay. The panel restarts and this page reloads by itself, in about a minute. init.sh's output goes to ${esc(r.log)}.</p></div>
     ${imageBox()}</div>`;
   wireImageBox();
+  $("devSessionCopy").onclick = () => copyText(DEV_SESSION_ID, "Session ID");
   $("updCheck").onclick = () => { $("updCheck").disabled = true; $("updCheck").textContent = "Checking…"; loadUpdates(true); };
   $("updGo").onclick = () => ask({title: "Update the panel", type: "update",
     text: `Pulls ${r.behind || "no"} new change${r.behind === 1 ? "" : "s"} from GitHub and runs init.sh again. The panel is unreachable for about a minute while it restarts; running nodes are not touched.`,
@@ -867,6 +914,7 @@ document.addEventListener("click", e => {
       ["New node", "go", () => { shut(); cur = T.findIndex(t => t.tab === "New node"); render(true); nodeCard(String(n)); }]]);
     open();
   }
+  else if (b.dataset.masterLog !== undefined) masterLog();
   else if (b.dataset.card !== undefined) { T[cur].list ? listCard(+b.dataset.card) : nodeCard(b.dataset.card); }
 });
 /* The logo and title go back to the Set up home page. */

@@ -93,6 +93,7 @@ SCHEMA = {
         "wallet_id": ("", r"[A-Za-z0-9]{6,120}", "letters and numbers only"),
         "public_ip": ("", IPV4, "an IPv4 address, like 203.0.113.11"),
         "image": ("ghcr.io/xeqmlabs/xeqm-node:latest", r"[a-z0-9][a-z0-9./_-]*(:[A-Za-z0-9._-]+)?", "an image name, like ghcr.io/xeqmlabs/xeqm-node:v1.1.4"),
+        "session_router": ("on", r"(on|off)", "on or off"),   # on by default; the header switch turns it off
     },
     "backup": {
         "keep": ("30", r"([1-9]\d{0,2})", "a number from 1 to 999"),
@@ -257,7 +258,7 @@ def docker_states():
     states = {}
     for line in out.splitlines():
         parts = line.strip().split("|")
-        if len(parts) == 3 and re.fullmatch(r"sn(0[1-9]|1[0-2])", parts[0]):
+        if len(parts) == 3 and re.fullmatch(r"sn(0[1-9]|1[0-2])(-sr)?", parts[0]):   # nodes and their Session Router relays
             states[parts[0]] = {"state": parts[1], "image": parts[2]}
     return states
 
@@ -583,6 +584,11 @@ def start_job(title, mutating, fn, *args):
             log_line("panel.log", traceback.format_exc())
             job.ok = False
         finally:
+            if mutating and fn is not act_session_router:   # nodes may have started or stopped: add or drop their relays
+                try:
+                    sr_sync()
+                except Exception:
+                    log_line("panel.log", traceback.format_exc())
             job.done = True
             log_line("actions.log", f"{title} -> {'ok' if job.ok else 'failed'}")
 
@@ -623,7 +629,9 @@ def container_args(p, n):
             f"--rpc-admin=127.0.0.1:{pt['rpc']}",
             f"--service-node-public-ip={s['public_ip']}",
             f"--quorumnet-port={pt['quorum']}",
-            f"--add-priority-node={SEED_NODE}", "--log-level=2", "--non-interactive"]
+            f"--add-priority-node={SEED_NODE}", "--log-level=2", "--non-interactive",
+            # Local control socket for the node's Session Router relay (root only, inside the node's data folder).
+            f"--lmq-local-control={SR_SOCKET}"]
 
 
 def fetch_keys(job, n, wait=0):
@@ -1319,7 +1327,7 @@ def act_chain_export(job, p, n):
             (CHAINS / old["name"]).with_suffix(".json").unlink(missing_ok=True)
             job.say(f"Removed the older export {old['name']} to save disk.")
     job.say(f"Ready: {out.name}, {out.stat().st_size / GB:.1f} GiB{f', height {height}' if height else ''}.")
-    job.say("Download it in Server > Export backup. Then on the new server: Set up > Import backup > Upload blockchain.")
+    job.say("Download it in Server > Export backup. Then on the new server: Set up > Import backup > Upload XEQM master backup.")
     log_line("actions.log", f"exported chain of {label(n)} as {out.name}")
     return True
 
@@ -1776,6 +1784,17 @@ def server_action(action, params, confirm):
         return start_job("restore all", True, act_restore_all, p, str(params.get("stamp", "")))
     if action == "chain_export":
         return start_job("export blockchain of master", True, act_chain_export, p, 0)
+    if action == "master_logs":
+        mode = str(params.get("mode", ""))
+        if mode not in ("stream", "100", "200"):
+            raise UserError("Choose stream, 100 or 200.")
+        if not keeper_state():
+            raise UserError("Master has no container, so it has no logs. Start it in Set up > Master.")
+        if mode == "stream":
+            return start_job("master logs", False, lambda j: j.cmd(["docker", "logs", "-f", "--tail", "40", KEEPER],
+                                                                   timeout=1800, show=False) in (0, -9, 137))
+        return start_job(f"master last {mode} logs", False,
+                         lambda j: j.cmd(["docker", "logs", "--tail", mode, KEEPER], show=False) == 0)
     if action == "keeper_start":
         return start_job("start master", True, act_keeper_start, p)
     if action == "keeper_seed":
@@ -1813,6 +1832,8 @@ def server_action(action, params, confirm):
         if confirm != "self-signed":
             raise UserError("Type self-signed to confirm.")
         return start_job("self-signed certificate", True, act_ssl_selfsigned, p)
+    if action == "session_router":
+        return start_job("Session Router " + ("on" if params.get("on") else "off"), True, act_session_router, p, bool(params.get("on")))
     if action == "update_panel":
         if confirm != "update":
             raise UserError("Type update to confirm.")
@@ -1954,8 +1975,10 @@ def node_info(n, timeout=4):
         peers = int(r.get("incoming_connections_count", 0) or 0) + int(r.get("outgoing_connections_count", 0) or 0)
         age = top_age(n, r.get("height"))
         synced, why = judge_sync(r.get("height"), r.get("target_height"), peers, age)
+        srp = int(r.get("last_session_router_ping") or 0)
         return {"rpc": True, "height": r.get("height"), "target_height": r.get("target_height"), "status_line": r.get("status_line", ""),
-                "top_hash": r.get("top_block_hash", ""), "top_age": age, "synced": synced, "sync_why": why, "peers": peers}
+                "top_hash": r.get("top_block_hash", ""), "top_age": age, "synced": synced, "sync_why": why, "peers": peers,
+                "sr_ping": int(time.time() - srp) if srp else None}
     except Exception:
         return {"rpc": False, "busy": log_active(n, 60)}
 
@@ -1986,6 +2009,8 @@ def status():
              "registration": p[name(n)]["registration"], "note": p[name(n)]["note"], "register_cmd": bool(p[name(n)]["register_cmd"])}
         s["restored"] = p[name(n)]["restored"] == "yes"
         s["chain_ok"] = own_chain_ok(n)
+        rel = (st or {}).get(sr_name(n))
+        s["sr"] = rel["state"] if rel else "none"
         if c:
             s["image"] = c["image"]
             s["image_current"] = bool(want) and ids.get(name(n)) == want
@@ -2002,6 +2027,8 @@ def status():
                   "telegram": bool(p["telegram"]["token"] and p["telegram"]["chat_id"])},
         "slots": slots,
         "keeper": keeper_info(),
+        "session_router": {"on": srv["session_router"] == "on", "version": SR_TAG.replace("sidecar-", ""), "ready": sr_ready(),
+                           "fresh": SR_FRESH},
         "login_user": login_record()["user"],
         "master_ready": master_ready_cached(),
         "busy": jobs[busy["job"]].title if busy["job"] and not jobs[busy["job"]].done else "",
@@ -2064,6 +2091,197 @@ def apache_cert_files():
     return (c.group(1) if c else ""), (k.group(1) if k else "")
 
 
+# --------------------------------------------------------------------------- Session Router
+# Session Router (XEQM's build of the Lokinet onion-routing network) runs as one relay per service node, in its own
+# container next to the node. The relay reads the node's service node keys over the node's local control socket,
+# announces itself under the node's identity, and pings the node; the node reports the relay's version in its uptime
+# proofs. XEQM mainnet does not require it yet (HAVE_SESSION_ROUTER = false in xeqm-core): stake, rewards and uptime do
+# not depend on it. XEQM Labs plan to require it at HF23.
+# The relay is XEQM Labs' released package, pinned by sha256, run in a plain Ubuntu container. Each relay gets its own
+# UDP port (1190 + slot) and its own TUN device inside its own container network.
+
+SR_TAG = "sidecar-v1.1.4"
+SR_SHA256 = "feb8638cbfbddc94b753e04bea8157a22d4d2471949e28c8301a25e76856cf95"   # linux-amd64 package of SR_TAG
+SR_URL = f"https://github.com/XEQMLabs/session-router/releases/download/{SR_TAG}/session-router-xeqm-linux-amd64-{SR_TAG}.tar.xz"
+SR_DIR = ROOT / "relay"
+SR_PKG = SR_DIR / SR_TAG
+SR_BASE = "ubuntu:22.04"
+SR_SOCKET = "ipc:///data/oxend.sock"
+SR_FRESH = 600    # a node that heard from its relay within this many seconds counts as connected
+
+
+def sr_name(n):
+    return f"{name(n)}-sr"
+
+
+def sr_port(n):
+    return 1190 + n
+
+
+def sr_ready():
+    return (SR_PKG / "bin" / "session-router").exists() and (SR_PKG / "bootstrap.signed").exists()
+
+
+def sr_has_socket_flag(names):
+    """Which of these node containers were created with the control socket the relay needs."""
+    if not names:
+        return set()
+    try:
+        rc, out = run(["docker", "inspect", "-f", "{{.Name}} {{json .Args}}", *names], timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return set()
+    return {l.split(" ", 1)[0].lstrip("/") for l in out.splitlines() if "--lmq-local-control=" in l}
+
+
+def sr_args(p, n):
+    folder = NODES / name(n) / "relay"
+    ini = folder / "relay.ini"
+    folder.joinpath("state").mkdir(parents=True, exist_ok=True)
+    ini.write_text(f"""# Session Router relay for {name(n)}. Written by the XEQM Node Panel; changes are replaced.
+[router]
+netid=xeqm
+data-dir=/relay/state
+public-ip={p['server']['public_ip']}
+public-port={sr_port(n)}
+
+[network]
+ifname=sr0
+
+[bind]
+listen=0.0.0.0:{sr_port(n)}
+
+[oxend]
+rpc={SR_SOCKET}
+
+[bootstrap]
+add-node=/opt/sr/bootstrap.signed
+
+[logging]
+type=print
+level=warn
+""")
+    ini.chmod(0o600)
+    # With listen=0.0.0.0 the relay would bind the public IP, which is not on the container's interface: bind the
+    # container's own address instead (as XEQM Labs' Docker entrypoint does). Docker forwards the published port.
+    start = ("ip=$(hostname -i | tr ' ' '\\n' | grep -E '^[0-9]+([.][0-9]+){3}$' | grep -v '^127[.]' | head -n 1); "
+             "sed \"s/^listen=0[.]0[.]0[.]0:/listen=${ip}:/\" /relay/relay.ini > /tmp/relay.ini; "
+             "exec /opt/sr/bin/session-router -r -c /tmp/relay.ini")
+    return ["docker", "run", "-d", "--name", sr_name(n), "--restart", "unless-stopped",
+            "--log-opt", "max-size=10m", "--log-opt", "max-file=1",
+            "--cap-add", "NET_ADMIN", "--device", "/dev/net/tun",
+            "-p", f"{sr_port(n)}:{sr_port(n)}/udp",
+            "-v", f"{data_dir(n)}:/data",            # the node's control socket, /data/oxend.sock
+            "-v", f"{folder}:/relay", "-v", f"{SR_PKG}:/opt/sr:ro",
+            "--entrypoint", "/bin/sh", SR_BASE, "-c", start]
+
+
+def sr_sync(p=None, job=None):
+    """Make the relays match the switch: one relay for each running node when it is on, none when it is off."""
+    p = p or load_cfg()
+    say = job.say if job else (lambda t: None)
+    st = docker_states()
+    if st is None:
+        return
+    on = p["server"]["session_router"] == "on" and sr_ready() and bool(p["server"]["public_ip"])
+    running = [name(n) for n in SLOTS if st.get(name(n), {}).get("state") == "running"]
+    ok = sr_has_socket_flag(running) if on else set()
+    for n in SLOTS:
+        want = on and name(n) in ok
+        rel = st.get(sr_name(n))
+        if want and (not rel or rel["state"] != "running"):
+            if rel:
+                run(["docker", "rm", "-f", sr_name(n)], timeout=60)
+            rc, out = run(sr_args(p, n), timeout=120)
+            say(f"{sr_name(n)}: relay started on UDP {sr_port(n)}" if rc == 0 else f"{sr_name(n)}: could not start: {out.strip()}")
+            log_line("actions.log", f"Session Router relay {sr_name(n)} {'started' if rc == 0 else 'failed: ' + out.strip()[:200]}")
+        elif not want and rel:
+            run(["docker", "rm", "-f", sr_name(n)], timeout=60)
+            say(f"{sr_name(n)}: relay removed")
+
+
+def sr_install(job):
+    if sr_ready():
+        return True
+    SR_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = SR_DIR / f"{SR_TAG}.tar.xz.tmp"
+    job.say(f"Downloading Session Router {SR_TAG} from XEQM Labs' GitHub releases")
+    if job.cmd(["curl", "-fsSL", "--max-time", "600", "-o", str(tmp), SR_URL], timeout=660) != 0:
+        tmp.unlink(missing_ok=True)
+        return False
+    got = hashlib.sha256(tmp.read_bytes()).hexdigest()
+    if got != SR_SHA256:
+        tmp.unlink(missing_ok=True)
+        job.say(f"The download does not match the pinned checksum (got {got}). Nothing was installed.")
+        return False
+    job.say("Checksum matches the pinned one.")
+    work = SR_DIR / f"{SR_TAG}.new"
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir()
+    if job.cmd(["tar", "-xJf", str(tmp), "-C", str(work), "--strip-components=1", "--no-same-owner"], timeout=300) != 0:
+        return False
+    tmp.unlink(missing_ok=True)
+    if subprocess.run(["sha256sum", "-c", "--quiet", "SHA256SUMS"], cwd=work).returncode != 0:
+        job.say("The package's own SHA256SUMS check failed. Nothing was installed.")
+        return False
+    shutil.rmtree(SR_PKG, ignore_errors=True)
+    work.rename(SR_PKG)
+    job.say(f"Installed in {SR_PKG}")
+    return True
+
+
+def act_session_router(job, p, on):
+    if on:
+        if not p["server"]["public_ip"]:
+            raise UserError("Set the server's public IP in Server > Settings first: the relays announce it.")
+        if not sr_install(job):
+            return False
+        if job.cmd(["docker", "pull", "-q", SR_BASE], timeout=900) != 0:
+            return False
+    with cfg_lock:
+        p = load_cfg()
+        p["server"]["session_router"] = "on" if on else "off"
+        save_cfg(p)
+    if not on:
+        sr_sync(p, job)
+        job.say("Session Router is off. Nodes keep running; nothing else changed.")
+        return True
+    st = docker_states() or {}
+    running = [n for n in SLOTS if st.get(name(n), {}).get("state") == "running"]
+    has = sr_has_socket_flag([name(n) for n in running])
+    old = [n for n in running if name(n) not in has]
+    if old:
+        job.say(f"Re-creating {', '.join(name(n) for n in old)} with the control socket the relay needs, one at a time. "
+                "Keys and data stay.")
+    for n in old:
+        if job.stop.is_set():
+            return False
+        job.say(f"--- {name(n)}")
+        if job.cmd(["docker", "stop", "-t", "60", name(n)], timeout=180) != 0 or job.cmd(["docker", "rm", name(n)]) != 0:
+            return False
+        if job.cmd(container_args(p, n), timeout=900) != 0:
+            job.say(f"{name(n)} could not be created again. Its keys and data are still in {NODES / name(n)}.")
+            return False
+        deadline = time.time() + 180
+        while time.time() < deadline and not node_info(n, timeout=10)["rpc"]:
+            time.sleep(5)
+    sr_sync(p, job)
+    if not running:
+        job.say("No nodes are running. Each node gets its relay when it starts.")
+        return True
+    job.say("Waiting up to 2 minutes for the nodes to hear from their relays…")
+    deadline = time.time() + 120
+    while time.time() < deadline:
+        heard = [n for n in running if (node_info(n, timeout=5).get("sr_ping") or 10 ** 9) < SR_FRESH]
+        if len(heard) == len(running):
+            break
+        time.sleep(10)
+    for n in running:
+        a = node_info(n, timeout=5).get("sr_ping")
+        job.say(f"{name(n)}: " + (f"connected, last relay ping {a} s ago" if a is not None and a < SR_FRESH else
+                                  f"no ping from its relay yet. Check: docker logs {sr_name(n)}"))
+    return True
+
+
 # --------------------------------------------------------------------------- panel updates
 # The panel folder is a git clone. An update is "git pull, then init.sh", the same as by hand, run from the panel.
 
@@ -2101,10 +2319,10 @@ def update_status(fetch=False):
     """Where the panel's code stands against GitHub. With fetch, ask GitHub first (git fetch)."""
     out = {"folder": str(ROOT), "git": False, "log": str(UPDATE_LOG)}
     if not shutil.which("git"):
-        out["error"] = "git is not installed, so the panel cannot check for updates. Install it: apt-get install git"
+        out["problem"] = "git is not installed, so the panel cannot check for updates. Install it: apt-get install git"
         return out
     if git(["rev-parse", "--is-inside-work-tree"], timeout=10)[0] != 0:
-        out["error"] = (f"{ROOT} is not a git clone, so the panel cannot pull updates. "
+        out["problem"] = (f"{ROOT} is not a git clone, so the panel cannot pull updates. "
                         "Install it with git clone, as the README shows.")
         return out
     out["git"] = True
@@ -2123,7 +2341,7 @@ def update_status(fetch=False):
     out["changed"] = [l[3:] for l in changed.splitlines() if l]
     out["update_running"] = run(["systemctl", "is-active", "--quiet", UPDATE_UNIT], timeout=10)[0] == 0
     if not out["upstream"]:
-        out["error"] = ("The panel folder is not on a branch that follows GitHub, so there is nothing to pull from. "
+        out["problem"] = ("The panel folder is not on a branch that follows GitHub, so there is nothing to pull from. "
                         f"Fix it by hand: cd {ROOT} && git checkout main")
         return out
     if fetch:
@@ -2143,8 +2361,8 @@ def update_status(fetch=False):
 
 def act_update_panel(job):
     st = update_status()
-    if not st["git"] or st.get("error"):
-        raise UserError(st.get("error") or "Cannot update.")
+    if not st["git"] or st.get("problem"):
+        raise UserError(st.get("problem") or "Cannot update.")
     if st["update_running"]:
         raise UserError("An update is already running. Wait a minute, then reload this page.")
     if st["changed"]:
@@ -2366,6 +2584,8 @@ def scheduler():
             today = now.strftime("%Y-%m-%d")
             hhmm = now.strftime("%H:%M")
             idle = not (busy["job"] and not jobs[busy["job"]].done)
+            if idle:
+                sr_sync(p)   # relays follow the nodes: started with a node, removed when it stops or is removed
 
             hc = int(p["schedule"]["health_check"] or 0)
             if hc and idle and time.time() - last.get("health", 0) >= hc * 60:
@@ -3158,7 +3378,17 @@ def main():
     ap.add_argument("--new-setup", action="store_true", help="make a setup code (or use XEQM_SETUP_CODE), remove the login, "
                     "log out every session; prints the code if it was made up here, then exit")
     ap.add_argument("--hash-login", action="store_true", help="turn a plain-text password in panel-login.txt into a hash, then exit")
+    ap.add_argument("--install-relay", action="store_true", help="download the Session Router relay package and its base image, then exit")
     a = ap.parse_args()
+    if a.install_relay:
+        class Out:   # a Job that prints, for init.sh
+            stop = threading.Event()
+            say = staticmethod(lambda t="": print(t, flush=True))
+            cmd = Job.cmd
+            proc = None
+        out = Out()
+        ok = sr_install(out) and out.cmd(["docker", "pull", "-q", SR_BASE], timeout=900) == 0
+        sys.exit(0 if ok else 1)
     if a.set_login:
         pw = sys.stdin.readline().strip()
         if not USER_RE.fullmatch(a.set_login) or len(pw) < PASS_MIN:

@@ -16,3 +16,6 @@ __pycache__/
 /setup-code.txt
 /*.tmp
 /install.log
+/relay/
+/session-router/
+/xeqm-core/

@@ -81,7 +81,7 @@ main .tile{background:var(--bg)}main .pill.idle{background:var(--line);color:var
 /* Server details, always visible at the top right */
 header.top{position:sticky;top:0;z-index:5}
 .brand{display:flex;flex-direction:column;line-height:1.25}.brand .sample{margin:0;font-size:12px}
-.info{margin:0 0 0 auto;display:flex;flex-wrap:wrap;gap:6px 24px}
+.info{margin:0 0 0 auto;display:flex;flex-wrap:wrap;gap:6px 20px}
 .info div{min-width:0}.info dt{font-size:12px;line-height:1.3}.info dd{font:600 14px/1.4 var(--mono);overflow-wrap:anywhere}
 @media (max-width:900px){.info{margin:0;width:100%;display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:4px 16px}.info dd{font-size:12.5px}header .in{gap:6px 12px;padding-block:8px}}
 .scrollx{overflow-x:auto}.spec{border-collapse:collapse;width:100%}.spec th,.spec td{text-align:left;padding:8px 12px;border-bottom:1px solid var(--line);vertical-align:top}.spec thead th{color:var(--muted);font-size:14px}#scBody p.small{max-height:none}
@@ -147,4 +147,17 @@ a.home{color:inherit;text-decoration:none;display:flex;align-items:center}a.home
 .klist th,.klist td{padding:7px 12px;vertical-align:middle;white-space:nowrap}.klist td.mono{font-size:12.5px;overflow-wrap:normal;word-break:normal}
 #rawForm{max-width:none}
 .subs.many button{font-size:13.5px;padding:4px 6px;height:50px}
-#logout{flex:none;margin-left:14px;padding:6px 14px}
+#logout{flex:none;padding:6px 14px}
+
+/* Session Router switch in the header */
+.srsw{display:flex;align-items:center;gap:8px}
+.srsw .srlabel{display:block;font-size:12px;line-height:1.3;color:var(--muted)}
+.srsw .srstate{display:flex;align-items:center;gap:6px;font-weight:600;font-size:14px;line-height:1.4;white-space:nowrap}
+.switch{flex:none;width:44px;height:24px;border-radius:12px;border:1px solid var(--line);background:var(--bg);padding:0;cursor:pointer;position:relative}
+.switch span{position:absolute;top:2px;left:2px;width:18px;height:18px;border-radius:50%;background:var(--muted);transition:left .15s}
+.switch[aria-checked=true]{background:var(--good);border-color:var(--good)}
+.switch[aria-checked=true] span{left:22px;background:#fff}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--muted)}
+.dot.good{background:var(--good)}.dot.warn{background:var(--warn)}.dot.bad{background:var(--bad)}
+.master-logs{margin-bottom:14px}
+.bwbox.about{margin-bottom:18px}

@@ -38,7 +38,9 @@ A node's identity is two small files, `key_ed25519` and `key_bls`. **Export back
 
 ## Blockchain: one copy, in master
 
-**Master** is a parked node that is not a service node. It is the only one that syncs from the network; sn01–sn12 copy master's chain when they are created (or with **Control > Sync with master**), so they never sync from zero and never pin the CPU together. For a migration there is one chain to move: **Server > Export backup > Export blockchain** packs master's chain into a file, and **Set up > Import backup > Upload blockchain** puts it into master on the new server.
+**Master** is a parked node that is not a service node. It is the only one that syncs from the network; sn01–sn12 copy master's chain when they are created (or with **Control > Sync with master**), so they never sync from zero and never pin the CPU together. For a migration there is one chain to move: **Server > Export backup > Export blockchain** packs master's chain into a file, and **Set up > Import backup > Upload XEQM master backup** puts it into master on the new server.
+
+**Session Router:** on by default. Each running node gets a Session Router relay (XEQM's private onion-routing network) in its own container, on UDP port 1190 + slot (1191–1202). The switch at the top of the panel turns it off; nodes keep running and earning either way, because XEQM does not require it yet. The header shows how many nodes are connected to their relay.
 
 **Update:** **Server > Updates** checks GitHub for a newer panel and installs it with one click (it runs `git pull` and `init.sh` for you; the panel restarts and the page reloads). The node image is updated there too. By hand: `cd /root/xeqm-node-panel && git pull && ./init.sh`. Neither touches node keys or data.
 

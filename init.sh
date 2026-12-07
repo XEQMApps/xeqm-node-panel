@@ -60,6 +60,13 @@ image=$(XEQM_ROOT="$ROOT" python3 "$PANEL_DIR/server/xeqm_panel.py" --get server
 say "Pulling the node image ($image)"
 docker pull "$image" || warn "Could not pull $image now. Use Tools > Update node image in the panel later."
 
+# Session Router is on by default (the switch in the panel's header turns it off). Each running node gets a relay.
+if [[ "$(XEQM_ROOT="$ROOT" python3 "$PANEL_DIR/server/xeqm_panel.py" --get server.session_router)" == "on" ]]; then
+  say "Session Router relay"
+  XEQM_ROOT="$ROOT" python3 "$PANEL_DIR/server/xeqm_panel.py" --install-relay \
+    || warn "Could not download Session Router now. Nodes run fine without it; turn it off and on in the panel to try again."
+fi
+
 say "Panel login"
 # First-time setup: the browser asks for a setup code, then the owner chooses a user name and password (stored only as
 # a hash). The code is the one in XEQM_SETUP_CODE (from the VPS "User data" box) or five words made up here, which are
@@ -222,9 +229,10 @@ ufw allow 443/tcp >/dev/null
 for n in $(seq 1 12); do
   ufw allow $((9100 + 10 * n))/tcp >/dev/null   # P2P
   ufw allow $((9102 + 10 * n))/tcp >/dev/null   # quorumnet
+  ufw allow $((1190 + n))/udp >/dev/null         # Session Router relay (when it is on)
 done
 ufw --force enable >/dev/null
-echo "Open: SSH $ssh_port, 80, 443, and the P2P and quorumnet ports of the 12 slots. Admin RPC ports stay closed."
+echo "Open: SSH $ssh_port, 80, 443, and the P2P, quorumnet and Session Router (UDP) ports of the 12 slots. Admin RPC ports stay closed."
 
 sleep 2
 if curl -fsS --max-time 5 -o /dev/null http://127.0.0.1:8088/login.js; then ok=1; else ok=0; fi

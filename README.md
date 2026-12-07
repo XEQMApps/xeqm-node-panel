@@ -38,7 +38,7 @@ A node's identity is two small files, `key_ed25519` and `key_bls`. **Export back
 
 **Master** is a parked node that is not a service node. It is the only one that syncs from the network; sn01–sn12 copy master's chain when they are created (or with **Control > Sync with master**), so they never sync from zero and never pin the CPU together. For a migration there is one chain to move: **Server > Export backup > Export blockchain** packs master's chain into a file, and **Set up > Import backup > Upload blockchain** puts it into master on the new server.
 
-**Update:** `cd /root/xeqm-node-panel && git pull && ./init.sh`. Running it again never touches node keys or data.
+**Update:** **Server > Updates** checks GitHub for a newer panel and installs it with one click (it runs `git pull` and `init.sh` for you; the panel restarts and the page reloads). The node image is updated there too. By hand: `cd /root/xeqm-node-panel && git pull && ./init.sh`. Neither touches node keys or data.
 
 **Panel login:** the address shows only a login box until you log in. Change the user name or password in **Server > Settings > Panel login**; the password is stored only as a hash. Forgot it? `/root/xeqm-node-panel/init.sh --new-login` removes the login, logs out every session and prints a new setup code.
 

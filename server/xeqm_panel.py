@@ -27,6 +27,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import shutil
 import socket
 import subprocess
@@ -1812,6 +1813,10 @@ def server_action(action, params, confirm):
         if confirm != "self-signed":
             raise UserError("Type self-signed to confirm.")
         return start_job("self-signed certificate", True, act_ssl_selfsigned, p)
+    if action == "update_panel":
+        if confirm != "update":
+            raise UserError("Type update to confirm.")
+        return start_job("update the panel", True, act_update_panel)
     if action == "test_telegram":
         def t(job):
             ok, msg = telegram_send(p, f"Test from {p['server']['name'] or socket.gethostname()}")
@@ -2057,6 +2062,126 @@ def apache_cert_files():
     c = re.search(r"^\s*SSLCertificateFile\s+(\S+)", t, re.M)
     k = re.search(r"^\s*SSLCertificateKeyFile\s+(\S+)", t, re.M)
     return (c.group(1) if c else ""), (k.group(1) if k else "")
+
+
+# --------------------------------------------------------------------------- panel updates
+# The panel folder is a git clone. An update is "git pull, then init.sh", the same as by hand, run from the panel.
+
+UPDATE_LOG = LOGS / "update.log"
+UPDATE_UNIT = "xeqm-panel-update"
+
+
+def git(args, timeout=30):
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0", LC_ALL="C")
+    try:
+        r = subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, text=True, timeout=timeout, env=env)
+    except subprocess.TimeoutExpired:
+        return 124, "", "git took too long."
+    except OSError as e:
+        return 127, "", str(e)
+    return r.returncode, (r.stdout or "").rstrip(), (r.stderr or "").strip()   # rstrip: porcelain lines start with a space
+
+
+def git_head():
+    rc, out, _ = git(["rev-parse", "HEAD"], timeout=10)
+    return out if rc == 0 else ""
+
+
+RUNNING_COMMIT = ""   # the commit this panel process started from; set in main()
+
+
+def commit_list(spec, n=30):
+    rc, out, _ = git(["log", f"-{n}", "--format=%h%x1f%cI%x1f%s", spec])
+    if rc != 0:
+        return []
+    return [dict(zip(("hash", "date", "subject"), l.split("\x1f", 2))) for l in out.splitlines() if l]
+
+
+def update_status(fetch=False):
+    """Where the panel's code stands against GitHub. With fetch, ask GitHub first (git fetch)."""
+    out = {"folder": str(ROOT), "git": False, "log": str(UPDATE_LOG)}
+    if not shutil.which("git"):
+        out["error"] = "git is not installed, so the panel cannot check for updates. Install it: apt-get install git"
+        return out
+    if git(["rev-parse", "--is-inside-work-tree"], timeout=10)[0] != 0:
+        out["error"] = (f"{ROOT} is not a git clone, so the panel cannot pull updates. "
+                        "Install it with git clone, as the README shows.")
+        return out
+    out["git"] = True
+    head = git_head()
+    cur = commit_list("HEAD", 1)
+    out["commit"] = cur[0] if cur else {"hash": head[:7], "date": "", "subject": ""}
+    out["restart_needed"] = bool(RUNNING_COMMIT and head and RUNNING_COMMIT != head)
+    out["running"] = RUNNING_COMMIT[:7]
+    rc, branch, _ = git(["symbolic-ref", "--short", "-q", "HEAD"], timeout=10)
+    out["branch"] = branch if rc == 0 else ""
+    rc, up, _ = git(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], timeout=10)
+    out["upstream"] = up if rc == 0 else ""
+    rc, url, _ = git(["remote", "get-url", up.split("/", 1)[0] if up else "origin"], timeout=10)
+    out["remote"] = re.sub(r"//[^/@]+@", "//", url) if rc == 0 else ""   # never show a token from the URL
+    _, changed, _ = git(["status", "--porcelain", "--untracked-files=no"], timeout=20)
+    out["changed"] = [l[3:] for l in changed.splitlines() if l]
+    out["update_running"] = run(["systemctl", "is-active", "--quiet", UPDATE_UNIT], timeout=10)[0] == 0
+    if not out["upstream"]:
+        out["error"] = ("The panel folder is not on a branch that follows GitHub, so there is nothing to pull from. "
+                        f"Fix it by hand: cd {ROOT} && git checkout main")
+        return out
+    if fetch:
+        rc, _, err = git(["fetch", "--quiet", "--prune"], timeout=60)
+        if rc != 0:
+            out["fetch_error"] = "Could not reach GitHub: " + (err.splitlines()[-1] if err else f"git fetch failed ({rc}).")
+    fh = Path(git(["rev-parse", "--git-path", "FETCH_HEAD"], timeout=10)[1] or ".git/FETCH_HEAD")
+    fh = fh if fh.is_absolute() else ROOT / fh
+    out["checked"] = int(fh.stat().st_mtime) if fh.exists() else None
+    out["new"] = commit_list("HEAD..@{u}")
+    rc, n, _ = git(["rev-list", "--count", "HEAD..@{u}"], timeout=10)
+    out["behind"] = int(n) if rc == 0 and n.isdigit() else 0
+    rc, n, _ = git(["rev-list", "--count", "@{u}..HEAD"], timeout=10)
+    out["ahead"] = int(n) if rc == 0 and n.isdigit() else 0
+    return out
+
+
+def act_update_panel(job):
+    st = update_status()
+    if not st["git"] or st.get("error"):
+        raise UserError(st.get("error") or "Cannot update.")
+    if st["update_running"]:
+        raise UserError("An update is already running. Wait a minute, then reload this page.")
+    if st["changed"]:
+        raise UserError("These panel files were changed on this server, and an update would replace them:\n  "
+                        + "\n  ".join(st["changed"]) + f"\nKeep a copy if you need them, then undo the changes:\n"
+                        f"  cd {ROOT} && git checkout -- .\nYour settings, keys and login are not in these files.")
+    git_cmd = ["env", "GIT_TERMINAL_PROMPT=0", "git", "-C", str(ROOT)]
+    job.say("Asking GitHub for the latest version")
+    if job.cmd(git_cmd + ["fetch", "--prune"], timeout=120) != 0:
+        job.say("Could not reach GitHub. Nothing was changed.")
+        return False
+    st = update_status()
+    if st["behind"]:
+        job.say(f"\n{st['behind']} new change{'s' if st['behind'] > 1 else ''}:")
+        for c in st["new"]:
+            job.say(f"  {c['hash']}  {c['date'][:10]}  {c['subject']}")
+        job.say("")
+        if job.cmd(git_cmd + ["merge", "--ff-only", "@{u}"], timeout=120) != 0:
+            job.say("Could not pull the update: this copy has its own commits that GitHub does not have. Nothing was "
+                    f"changed. Fix it by hand in {ROOT}.")
+            return False
+    elif not st["restart_needed"]:
+        job.say(f"Already up to date ({st['commit']['hash']}, {st['commit']['subject']}).")
+        return True
+    else:
+        job.say("The code is already new; the panel just has not been restarted with it.")
+    LOGS.mkdir(parents=True, exist_ok=True)
+    script = f"sleep 3; cd {shlex.quote(str(ROOT))} && ./init.sh > {shlex.quote(str(UPDATE_LOG))} 2>&1"
+    job.say(f"Running init.sh to apply it. Its output goes to {UPDATE_LOG}.")
+    rc = job.cmd(["systemd-run", f"--unit={UPDATE_UNIT}", "--collect", "--quiet", "--setenv=HOME=/root",
+                  "/bin/bash", "-c", script], timeout=30, show=False)
+    if rc != 0:
+        job.say(f"Could not start init.sh. The new code is in place: run it by hand: cd {ROOT} && sudo ./init.sh")
+        return False
+    job.say("The panel restarts in a few seconds and is back in about a minute. This page reloads by itself.\n"
+            "Running nodes keep running. Settings, keys and your login stay.")
+    return True
 
 
 def ssl_status():
@@ -2825,6 +2950,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.send_json(server_overview())
             elif u.path == "/api/ssl":
                 self.send_json(ssl_status())
+            elif u.path == "/api/updates":
+                self.send_json(update_status(fetch=urllib.parse.parse_qs(u.query).get("fetch") == ["1"]))
             elif u.path == "/api/detect-ip":
                 self.send_json({"ip": detect_public_ip()})
             elif u.path.startswith("/api/job/"):
@@ -3079,6 +3206,8 @@ def main():
     for d in (LOGS, KEY_BACKUPS, CHAINS):
         d.mkdir(parents=True, exist_ok=True)
     load_sessions()
+    global RUNNING_COMMIT
+    RUNNING_COMMIT = git_head() if shutil.which("git") else ""
     threading.Thread(target=scheduler, daemon=True).start()
     srv = Server(LISTEN, Handler)
     print(f"XEQM Node Panel on http://{LISTEN[0]}:{LISTEN[1]}", flush=True)

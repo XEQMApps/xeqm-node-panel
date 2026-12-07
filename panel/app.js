@@ -111,6 +111,7 @@ const T = [
   {tab: "Last 100 logs", h: "Last 100 log lines", p: "Opens the most recent 100 log lines.", action: "logs100", rule: "exists", all: "Show all logs"},
   {tab: "Last 200 logs", h: "Last 200 log lines", p: "Opens the most recent 200 log lines.", action: "logs200", rule: "exists", all: "Show all logs"},
   {tab: "Settings", h: "Settings", p: "The config file for this server, /root/xeqm-node-panel/xeqm.cfg.", page: "settings"},
+  {tab: "Updates", h: "Updates", p: "Get the newest panel from GitHub, and update the node image your nodes run.", page: "updates"},
   {tab: "SSL certificate", h: "SSL certificate", p: "The certificate that secures this panel's HTTPS address. Swap the self-signed one for a free, trusted Let's Encrypt certificate: no domain name needed.", page: "ssl"},
   {tab: "Export backup", h: "Export backup", p: "Download your nodes' keys, and a synced blockchain, to your computer. Without the keys a node cannot be moved or brought back.", page: "backup"},
   {tab: "Tools", h: "Tools", p: "Check the server.", list: [
@@ -127,7 +128,7 @@ const GROUPS = [["Set up", ["Set up", "New node", "Public keys", "200k solo regi
   ["Control", ["Start", "Restart", "Stop", "Sync with master", "Remove", "Purge data"]],
   ["Status", ["General status", "Chain height", "Registration status", "Scrape", "Server"]],
   ["Logs", ["Stream logs", "Last 100 logs", "Last 200 logs"]],
-  ["Server", ["Settings", "SSL certificate", "Export backup", "Tools", "Help", "Tip the developer"]]]
+  ["Server", ["Settings", "Updates", "SSL certificate", "Export backup", "Tools", "Help", "Tip the developer"]]]
   .map(g => ({name: g[0], ids: g[1].map(n => T.findIndex(t => t.tab === n))}));
 const last = GROUPS.map(g => g.ids[0]), groupOf = i => GROUPS.findIndex(g => g.ids.includes(i));
 
@@ -223,6 +224,7 @@ function render(force) {
   if (t.page === "backup") loadBackups();
   if (t.page === "tip") tipPage();
   if (t.page === "ssl") loadSSL();
+  if (t.page === "updates") loadUpdates();
   if (t.page === "import" && S) importPage();
 }
 function body(t) {
@@ -306,7 +308,7 @@ function watch(id, title, live) {
         if (end) out.scrollTop = out.scrollHeight;
       }
       job.next = r.next;
-      if (r.done) { job.done = true; state(r.ok ? "good" : "bad", r.ok ? "Done" : "Failed"); btns([...COPY, ["Close", "go", shut]]); refresh(); if (T[cur].page === "backup" && $("bkTable")) loadBackups(); if (T[cur].page === "ssl" && $("sslBox")) loadSSL(); return; }
+      if (r.done) { job.done = true; state(r.ok ? "good" : "bad", r.ok ? "Done" : "Failed"); btns([...COPY, ["Close", "go", shut]]); refresh(); if (T[cur].page === "backup" && $("bkTable")) loadBackups(); if (T[cur].page === "ssl" && $("sslBox")) loadSSL(); if (T[cur].page === "updates" && $("updBox")) loadUpdates(); return; }
     } catch (e) { state("warn", "Lost"); out.textContent += `\n${e.message}\n`; return; }
     poll = setTimeout(tick, 700);
   };
@@ -495,7 +497,6 @@ async function loadSettings() {
   const ipBtn = `<button class="btn" type="button" id="detectIp">Detect public IP</button>`;
   $("pg").innerHTML = `${modes}<p class="muted small">Saved in /root/xeqm-node-panel/xeqm.cfg, which only root can read. The old file is kept as xeqm.cfg.bak.</p><div class="bwgrid">
     ${box("server", "", ipBtn)}
-    ${imageBox()}
     ${box("backup")}
     ${box("telegram", "", `<button class="btn" type="button" data-test="test_telegram">Send test message</button>${c.telegram.token_set ? `<button class="btn bad" type="button" id="clearTok">Remove token</button>` : ""}`)}
     ${box("schedule")}
@@ -509,7 +510,6 @@ async function loadSettings() {
       <div class="row"><button class="btn go">Change login</button><button class="btn bad" type="button" id="pwAll">Log out everywhere</button></div><p class="bwmsg" id="pwMsg" role="status"></p></form>
     <div class="bwbox"><h3>SSH login keys</h3><div id="sshList" class="muted small">Loading…</div>
       <div class="row"><button class="btn go" type="button" id="sshAdd">Add SSH key</button><button class="btn bad" type="button" id="noPw">Disable password login</button></div></div></div>`;
-  wireImageBox();
   $("pwForm").onsubmit = async e => { e.preventDefault(); const say = (c, t) => { $("pwMsg").className = "bwmsg " + c; $("pwMsg").textContent = t; };
     if (!$("pwCur").value) return say("bad", "Enter your current password.");
     if ($("pwNew").value.length < 16) return say("bad", "The new password must be at least 16 characters.");
@@ -764,6 +764,49 @@ async function loadSSL() {
   if ($("sslSelf")) $("sslSelf").onclick = () => ask({title: "Use the self-signed certificate", type: "self-signed", danger: true,
     text: "Switches the panel back to its own self-signed certificate and removes the Let's Encrypt one, so it is no longer renewed. Browsers warn again.",
     run: (v, cf) => runAction("Self-signed certificate", {action: "ssl_selfsigned", confirm: cf})});
+}
+
+/* ---------------------------------------------------------------- updates */
+/* The panel is a git clone: Update panel pulls from GitHub and runs init.sh again, which restarts the panel.
+   The page then waits for the panel to come back on the new version and reloads. */
+const sinceCheck = t => { if (!t) return "never"; const s = Date.now() / 1000 - t;
+  return s < 90 ? "just now" : s < 5400 ? `${Math.round(s / 60)} minutes ago` : s < 129600 ? `${Math.round(s / 3600)} hours ago` : `${Math.round(s / 86400)} days ago`; };
+async function loadUpdates(fetch) {
+  let r; try { [r, CFG] = await Promise.all([api("/api/updates" + (fetch ? "?fetch=1" : "")), api("/api/config")]); }
+  catch (e) { if ($("pg")) $("pg").innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
+  if (T[cur].page !== "updates" || !$("pg")) return;
+  const c = r.commit || {}, kv = rows => `<dl class="kv">${rows.map(([n, v]) => `<dt>${esc(n)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>`;
+  const pill = !r.git || r.error ? `<span class="pill warn">Cannot update</span>` : r.update_running ? `<span class="pill warn">Updating…</span>`
+    : r.behind ? `<span class="pill warn">${r.behind} update${r.behind > 1 ? "s" : ""} available</span>` : r.restart_needed ? `<span class="pill warn">Restart needed</span>` : `<span class="pill good">Up to date</span>`;
+  const can = r.git && !r.error && !r.update_running && !r.changed.length && (r.behind || r.restart_needed);
+  $("pg").innerHTML = `<div class="bwgrid"><div class="bwbox" id="updBox"><h3>Panel ${pill}</h3>
+      ${r.error ? `<p class="gate">${esc(r.error)}</p>` : ""}${r.fetch_error ? `<p class="gate">${esc(r.fetch_error)}</p>` : ""}
+      ${r.git ? kv([["Version", `${c.hash || "-"} · ${(c.date || "").slice(0, 10)} · ${c.subject || ""}`],
+        ...(r.restart_needed ? [["Running", `${r.running} (the files on disk are newer)`]] : []),
+        ["Follows", r.upstream ? `${r.upstream} at ${r.remote}` : "-"], ["Last checked", sinceCheck(r.checked)],
+        ...(r.ahead ? [["Own commits", `${r.ahead} not on GitHub`]] : [])]) : ""}
+      ${r.new && r.new.length ? `<p class="small"><b>New on GitHub:</b></p><ul class="small">${r.new.map(x => `<li><span class="cmd">${esc(x.hash)}</span> ${esc(x.date.slice(0, 10))} ${esc(x.subject)}</li>`).join("")}</ul>${r.behind > r.new.length ? `<p class="small muted">and ${r.behind - r.new.length} older</p>` : ""}` : ""}
+      ${r.changed && r.changed.length ? `<p class="gate">Panel files were changed on this server, so an update would replace them: ${esc(r.changed.join(", "))}. Undo them first: cd ${esc(r.folder)} &amp;&amp; git checkout -- .</p>` : ""}
+      <div class="row"><button class="btn" id="updCheck" ${r.git && !r.error ? "" : "disabled"}>Check for updates</button>
+        <button class="btn go" id="updGo" ${can ? "" : "disabled"}>Update panel</button></div>
+      <p class="small muted">Update panel pulls the newest version from GitHub and runs init.sh again, the same as <span class="cmd">git pull &amp;&amp; sudo ./init.sh</span> in ${esc(r.folder)}. Running nodes keep running; settings, keys and your login stay. The panel restarts and this page reloads by itself, in about a minute. init.sh's output goes to ${esc(r.log)}.</p></div>
+    ${imageBox()}</div>`;
+  wireImageBox();
+  $("updCheck").onclick = () => { $("updCheck").disabled = true; $("updCheck").textContent = "Checking…"; loadUpdates(true); };
+  $("updGo").onclick = () => ask({title: "Update the panel", type: "update",
+    text: `Pulls ${r.behind || "no"} new change${r.behind === 1 ? "" : "s"} from GitHub and runs init.sh again. The panel is unreachable for about a minute while it restarts; running nodes are not touched.`,
+    run: async (v, cf) => { await runAction("Update the panel", {action: "update_panel", confirm: cf}); waitForRestart(r.running || c.hash); }});
+}
+/* After an update: poll until the panel answers from a new commit, then reload the page. */
+function waitForRestart(old) {
+  const end = Date.now() + 5 * 60000;
+  const tick = async () => {
+    if (Date.now() > end) return toast("The panel has not come back yet. Check logs/update.log on the server.");
+    try { const r = await api("/api/updates"); if (r.running && r.running !== old && !r.update_running) { toast("Updated. Reloading…"); return setTimeout(() => location.reload(), 1200); } }
+    catch { /* restarting */ }
+    setTimeout(tick, 3000);
+  };
+  setTimeout(tick, 5000);
 }
 
 /* ---------------------------------------------------------------- tip the developer */

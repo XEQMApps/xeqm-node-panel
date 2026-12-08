@@ -120,6 +120,7 @@ const T = [
   {tab: "Last 200 logs", h: "Last 200 log lines", p: "Opens the most recent 200 log lines.", action: "logs200", rule: "exists", all: "Show all logs"},
   {tab: "Settings", h: "Settings", p: "The config file for this server, /root/xeqm-node-panel/xeqm.cfg.", page: "settings"},
   {tab: "Updates", h: "Updates", p: "Get the newest panel from GitHub, and update the node image your nodes run.", page: "updates"},
+  {tab: "Nodes", h: "Seed nodes", p: "The XEQM seed nodes new nodes find the network through: whether each one answers, and which of your nodes are connected to it.", page: "seeds"},
   {tab: "SSL certificate", h: "SSL certificate", p: "The certificate that secures this panel's HTTPS address. Swap the self-signed one for a free, trusted Let's Encrypt certificate: no domain name needed.", page: "ssl"},
   {tab: "Export backup", h: "Export backup", p: "Download your nodes' keys, and a synced blockchain, to your computer. Without the keys a node cannot be moved or brought back.", page: "backup"},
   {tab: "Tools", h: "Tools", p: "Check the server.", list: [
@@ -136,7 +137,7 @@ const GROUPS = [["Set up", ["Set up", "New node", "Public keys", "200k solo regi
   ["Control", ["Start", "Restart", "Stop", "Sync with master", "Remove", "Purge data"]],
   ["Status", ["General status", "Chain height", "Registration status", "Scrape", "Server"]],
   ["Logs", ["Stream logs", "Last 100 logs", "Last 200 logs"]],
-  ["Server", ["Settings", "Updates", "SSL certificate", "Export backup", "Tools", "Help", "Tip the developer"]]]
+  ["Server", ["Settings", "Updates", "Nodes", "SSL certificate", "Export backup", "Tools", "Help", "Tip the developer"]]]
   .map(g => ({name: g[0], ids: g[1].map(n => T.findIndex(t => t.tab === n))}));
 const last = GROUPS.map(g => g.ids[0]), groupOf = i => GROUPS.findIndex(g => g.ids.includes(i));
 
@@ -250,6 +251,7 @@ function render(force) {
   if (t.page === "tip") tipPage();
   if (t.page === "ssl") loadSSL();
   if (t.page === "updates") loadUpdates();
+  if (t.page === "seeds") loadSeeds();
   if (t.page === "import" && S) importPage();
 }
 function body(t) {
@@ -809,22 +811,20 @@ async function loadSSL() {
    The page then waits for the panel to come back on the new version and reloads. */
 const sinceCheck = t => { if (!t) return "never"; const s = Date.now() / 1000 - t;
   return s < 90 ? "just now" : s < 5400 ? `${Math.round(s / 60)} minutes ago` : s < 129600 ? `${Math.round(s / 3600)} hours ago` : `${Math.round(s / 86400)} days ago`; };
-const PANEL_VERSION = "Beta.1";   // shown in Server > Updates > About
-const DEV_SESSION_ID = "0595dab4204a0222e6dbcbe7fe837a67919123e6e3c0cec8f5233f543d7bff9f7b";   // the developer's Session messenger ID
 async function loadUpdates(fetch) {
   let r; try { [r, CFG] = await Promise.all([api("/api/updates" + (fetch ? "?fetch=1" : "")), api("/api/config")]); }
   catch (e) { if ($("pg")) $("pg").innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
   if (T[cur].page !== "updates" || !$("pg")) return;
-  const c = r.commit || {}, kv = rows => `<dl class="kv">${rows.map(([n, v]) => `<dt>${esc(n)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>`;
+  const P = S.panel, c = r.commit || {}, kv = rows => `<dl class="kv">${rows.map(([n, v]) => `<dt>${esc(n)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>`;
   const pill = !r.git || r.problem ? `<span class="pill warn">Cannot update</span>` : r.update_running ? `<span class="pill warn">Updating…</span>`
     : r.behind ? `<span class="pill warn">${r.behind} update${r.behind > 1 ? "s" : ""} available</span>` : r.restart_needed ? `<span class="pill warn">Restart needed</span>` : `<span class="pill good">Up to date</span>`;
   const can = r.git && !r.problem && !r.update_running && !r.changed.length && (r.behind || r.restart_needed);
   $("pg").innerHTML = `<div class="bwbox about" id="aboutBox"><h3>About</h3>
-      ${kv([["App", "XEQM Node Panel"], ["Built by", "PeerLabX"], ["Version", PANEL_VERSION], ...(r.git && c.hash ? [["Commit", `${c.hash} · ${(c.date || "").slice(0, 10)}`]] : [])])}
+      ${kv([["App", P.app_name], ["Built by", P.built_by], ["Version", P.version], ...(r.git && c.hash ? [["Commit", `${c.hash} · ${(c.date || "").slice(0, 10)}`]] : [])])}
       <p class="small"><b>Contact the developer</b> on <a href="https://getsession.org" target="_blank" rel="noopener noreferrer">Session</a>, the private messenger. Add this Session ID:</p>
-      <p class="tipline" id="devSession">${DEV_SESSION_ID}</p>
+      <p class="tipline" id="devSession">${esc(P.developer_session_id)}</p>
       <div class="row"><button class="btn" type="button" id="devSessionCopy">Copy Session ID</button></div>
-      <p class="small">Source: <a href="https://github.com/XEQMApps/xeqm-node-panel" target="_blank" rel="noopener noreferrer">github.com/XEQMApps/xeqm-node-panel</a></p></div>
+      <p class="small">Source: <a href="${esc(P.source_url)}" target="_blank" rel="noopener noreferrer">${esc(P.source_url.replace(/^https?:\/\//, ""))}</a></p></div>
     <div class="bwgrid"><div class="bwbox" id="updBox"><h3>Panel ${pill}</h3>
       ${r.problem ? `<p class="gate">${esc(r.problem)}</p>` : ""}${r.fetch_error ? `<p class="gate">${esc(r.fetch_error)}</p>` : ""}
       ${r.git ? kv([["Version", `${c.hash || "-"} · ${(c.date || "").slice(0, 10)} · ${c.subject || ""}`],
@@ -838,7 +838,7 @@ async function loadUpdates(fetch) {
       <p class="small muted">Update panel pulls the newest version from GitHub and runs init.sh again, the same as <span class="cmd">git pull &amp;&amp; sudo ./init.sh</span> in ${esc(r.folder)}. Running nodes keep running; settings, keys and your login stay. The panel restarts and this page reloads by itself, in about a minute. init.sh's output goes to ${esc(r.log)}.</p></div>
     ${imageBox()}</div>`;
   wireImageBox();
-  $("devSessionCopy").onclick = () => copyText(DEV_SESSION_ID, "Session ID");
+  $("devSessionCopy").onclick = () => copyText(P.developer_session_id, "Session ID");
   $("updCheck").onclick = () => { $("updCheck").disabled = true; $("updCheck").textContent = "Checking…"; loadUpdates(true); };
   $("updGo").onclick = () => ask({title: "Update the panel", type: "update",
     text: `Pulls ${r.behind || "no"} new change${r.behind === 1 ? "" : "s"} from GitHub and runs init.sh again. The panel is unreachable for about a minute while it restarts; running nodes are not touched.`,
@@ -856,15 +856,38 @@ function waitForRestart(old) {
   setTimeout(tick, 5000);
 }
 
+/* ---------------------------------------------------------------- seed nodes */
+/* The seed list is in panel.json. Each seed: DNS address now, the address built into the node software, whether
+   port 9230 answers on each, and which of this server's nodes (and master) are connected to it. */
+async function loadSeeds() {
+  let r; try { r = await api("/api/seeds"); } catch (e) { if ($("pg")) $("pg").innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
+  if (T[cur].page !== "seeds" || !$("pg")) return;
+  const port = p => p.open ? `<span class="pill good">open · ${p.ms} ms</span>` : `<span class="pill bad">${esc(p.error || "closed")}</span>`;
+  const rows = r.seeds.map(x => {
+    const up = Object.values(x.ports).some(p => p.open), con = x.connected.length;
+    const addr = ip => `<span class="cmd">${esc(ip)}</span> ${port(x.ports[ip])}`;
+    return `<tr><th>${esc(x.name)}${x.priority ? ` <span class="pill idle" title="Added to every node with --add-priority-node">priority</span>` : ""}<br><span class="small muted">${esc(x.host)}</span></th>
+      <td><span class="pill ${!up ? "bad" : con ? "good" : "warn"}">${!up ? "Not answering" : con ? "Connected" : "Answering"}</span></td>
+      <td>${x.dns.length ? x.dns.map(addr).join("<br>") : `<span class="pill bad">no DNS record</span>`}</td>
+      <td>${x.dns_matches ? `<span class="small muted">same as DNS</span>` : addr(x.builtin_ip)}</td>
+      <td>${con ? [...new Set(x.connected.map(c => c.node))].map(esc).join(", ") : `<span class="muted">none</span>`}${x.height ? `<br><span class="small muted">height ${num(x.height)}</span>` : ""}</td></tr>`; }).join("");
+  const moved = r.seeds.filter(x => x.dns.length && !x.dns_matches).map(x => x.name);
+  $("pg").innerHTML = `<div class="scrollx"><table class="spec seeds"><thead><tr><th>Seed</th><th>Status</th><th>DNS address now</th><th>Built into the node</th><th>Our nodes connected</th></tr></thead><tbody>${rows}</tbody></table></div>
+    ${moved.length ? `<p class="gate">${esc(moved.join(", "))}: the DNS name points somewhere other than the address built into the node software. Nodes try the built-in address; the DNS address is used only where a node is given the name (priority seeds).</p>` : ""}
+    <p class="small muted">Port ${r.port} tested from this server just now. "Connected" uses ${r.checked_from.length ? esc(r.checked_from.join(", ")) : "no running node: start master or a node to see connections"}${r.unanswered.length ? ` (${esc(r.unanswered.join(", "))} did not answer)` : ""}. An open port only means something is listening; a seed can still refuse the node handshake. The list is in panel.json.</p>
+    <div class="row"><button class="btn" id="seedCheck">Check again</button></div>`;
+  $("seedCheck").onclick = () => { $("seedCheck").disabled = true; $("seedCheck").textContent = "Checking…"; loadSeeds(); };
+}
+
 /* ---------------------------------------------------------------- tip the developer */
 /* The panel never sends coins and never holds wallet keys: this page only shows the address and a command to paste
-   into your own wallet. TIP.test shows a "test address" warning; keep it false for the real address. */
-const TIP = {address: "XEQMNnbLP4AhmgjZsREnbPV3ySnZQL4Gw5AvwXN97hJNNaX8Ja7fjxm7kERN4kn6kNGR6kw6ReDDSS9TzuqwRGTE6rq5Hkkvhz", test: false, amounts: [50, 100, 250, 500]};
+   into your own wallet. The address, amounts and the "test address" flag are in panel.json (tip). */
 function copyText(text, what) {
   const done = () => toast(`Copied ${what}`), fail = () => toast("Copy is not allowed here. Select the text and press Ctrl+C.");
   if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(text).then(done, fail); else fail();
 }
 function tipPage() {
+  const TIP = {...S.panel.tip, address: S.panel.developer_address};
   let amount = TIP.amounts[1];
   $("pg").innerHTML = `${TIP.test ? `<p class="gate">Test address: this is a made-up address for trying the page, not the developer's real one. A wallet refuses it. Do not try to send anything to it.</p>` : ""}
     <div class="bwgrid">

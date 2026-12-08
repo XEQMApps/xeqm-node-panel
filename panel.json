@@ -1,0 +1,41 @@
+{
+  "_about": "XEQM Node Panel program globals. Part of the code, the same on every server. Restart the panel after a change.",
+
+  "version": "v1.0.0_Beta.1",
+  "app_name": "XEQM Node Panel",
+  "built_by": "PeerLabX",
+  "source_url": "https://github.com/XEQMApps/xeqm-node-panel",
+  "developer_session_id": "0595dab4204a0222e6dbcbe7fe837a67919123e6e3c0cec8f5233f543d7bff9f7b",
+  "developer_address": "XEQMNnbLP4AhmgjZsREnbPV3ySnZQL4Gw5AvwXN97hJNNaX8Ja7fjxm7kERN4kn6kNGR6kw6ReDDSS9TzuqwRGTE6rq5Hkkvhz",
+
+  "tip": {
+    "_note": "Server > Tip the developer pays developer_address. test: true shows a 'test address' warning.",
+    "test": false,
+    "amounts": [50, 100, 250, 500]
+  },
+
+  "defaults": {
+    "node_image": "ghcr.io/xeqmlabs/xeqm-node:latest",
+    "explorer": "https://explorer.xeqmlabs.com",
+    "session_router": "on"
+  },
+
+  "seed_nodes": {
+    "_note": "XEQM mainnet seed nodes. ip is the address built into xeqm-core (src/network_config/mainnet.h); host is its DNS name. priority: true adds it to every node with --add-priority-node, so the node keeps reconnecting to it. Server > Nodes shows their status.",
+    "port": 9230,
+    "list": [
+      {"name": "seed-1", "host": "seed-1.xeqmlabs.com", "ip": "147.93.0.247", "priority": true},
+      {"name": "seed-2", "host": "seed-2.xeqmlabs.com", "ip": "194.238.25.200", "priority": false},
+      {"name": "seed-3", "host": "seed-3.xeqmlabs.com", "ip": "62.146.169.98", "priority": false},
+      {"name": "seed-4", "host": "seed-4.xeqmlabs.com", "ip": "158.220.116.207", "priority": false},
+      {"name": "seed-5", "host": "seed-5.xeqmlabs.com", "ip": "217.216.108.148", "priority": false}
+    ]
+  },
+
+  "session_router": {
+    "tag": "sidecar-v1.1.4",
+    "sha256_amd64": "feb8638cbfbddc94b753e04bea8157a22d4d2471949e28c8301a25e76856cf95",
+    "url": "https://github.com/XEQMLabs/session-router/releases/download/{tag}/session-router-xeqm-linux-amd64-{tag}.tar.xz",
+    "base_image": "ubuntu:22.04"
+  }
+}

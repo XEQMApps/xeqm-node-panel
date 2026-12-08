@@ -48,11 +48,14 @@ NODES = ROOT / "nodes"
 LOGS = ROOT / "logs"
 KEY_BACKUPS = ROOT / "backups" / "keys"
 WEB = Path(__file__).resolve().parent.parent / "panel"
+# Constants shared by every server (version, default image, seed node, Session Router release, contact): panel.json.
+PANEL = json.loads((Path(__file__).resolve().parents[1] / "panel.json").read_text(encoding="utf-8"))
 STATIC = {"/": "index.html", "/index.html": "index.html", "/app.js": "app.js", "/style.css": "style.css", "/logo.png": "logo.png"}
 LISTEN = ("127.0.0.1", int(os.environ.get("XEQM_PORT", "8088")))
 SLOTS = list(range(1, 13))
 KEY_FILES = ("key_ed25519", "key_bls")
-SEED_NODE = "seed-1.xeqmlabs.com:9230"
+SEED_PORT = PANEL["seed_nodes"]["port"]
+SEEDS = PANEL["seed_nodes"]["list"]
 ATOMIC = 10 ** 9                      # 1 XEQM in atomic units
 STAKE = 200_000 * ATOMIC              # full stake, from get_info staking_requirement
 MIN_OPERATOR = 100_000 * ATOMIC       # from get_info min_operator_contribution
@@ -92,8 +95,8 @@ SCHEMA = {
         "name": ("", r"[A-Za-z0-9-]{1,30}", "letters, numbers and dashes, up to 30"),
         "wallet_id": ("", r"[A-Za-z0-9]{6,120}", "letters and numbers only"),
         "public_ip": ("", IPV4, "an IPv4 address, like 203.0.113.11"),
-        "image": ("ghcr.io/xeqmlabs/xeqm-node:latest", r"[a-z0-9][a-z0-9./_-]*(:[A-Za-z0-9._-]+)?", "an image name, like ghcr.io/xeqmlabs/xeqm-node:v1.1.4"),
-        "session_router": ("on", r"(on|off)", "on or off"),   # on by default; the header switch turns it off
+        "image": (PANEL["defaults"]["node_image"], r"[a-z0-9][a-z0-9./_-]*(:[A-Za-z0-9._-]+)?", "an image name, like ghcr.io/xeqmlabs/xeqm-node:v1.1.4"),
+        "session_router": (PANEL["defaults"]["session_router"], r"(on|off)", "on or off"),   # the header switch changes it
     },
     "backup": {
         "keep": ("30", r"([1-9]\d{0,2})", "a number from 1 to 999"),
@@ -112,7 +115,7 @@ SCHEMA = {
         "restart_all": ("12", r"(0|[1-9]|1\d|2[0-4])", "hours from 1 to 24, 0 for off"),
     },
     "scrape": {
-        "explorer": ("https://explorer.xeqmlabs.com", r"https://[A-Za-z0-9.-]+(:\d+)?", "an https address"),
+        "explorer": (PANEL["defaults"]["explorer"], r"https://[A-Za-z0-9.-]+(:\d+)?", "an https address"),
         "extra_pubkeys": ("", r"[0-9a-f]{64}([ ,]+[0-9a-f]{64})*", "public keys (64 hex characters) separated by spaces"),
         "free_slots": ("", r"\d{1,3}([ ,]+\d{1,3})*", "numbers separated by spaces"),
     },
@@ -629,7 +632,8 @@ def container_args(p, n):
             f"--rpc-admin=127.0.0.1:{pt['rpc']}",
             f"--service-node-public-ip={s['public_ip']}",
             f"--quorumnet-port={pt['quorum']}",
-            f"--add-priority-node={SEED_NODE}", "--log-level=2", "--non-interactive",
+            *[f"--add-priority-node={x['host']}:{SEED_PORT}" for x in SEEDS if x.get("priority")],
+            "--log-level=2", "--non-interactive",
             # Local control socket for the node's Session Router relay (root only, inside the node's data folder).
             f"--lmq-local-control={SR_SOCKET}"]
 
@@ -1460,7 +1464,8 @@ def keeper_args(p):
             "--log-opt", "max-size=10m", "--log-opt", "max-file=1",
             "-v", f"{KEEPER_DATA}:/data", p["server"]["image"], "--data-dir=/data",
             "--p2p-bind-ip=0.0.0.0", "--p2p-bind-port=9100", "--rpc-admin=127.0.0.1:9101",
-            f"--add-priority-node={SEED_NODE}", "--log-level=1", "--non-interactive"]
+            *[f"--add-priority-node={x['host']}:{SEED_PORT}" for x in SEEDS if x.get("priority")],
+            "--log-level=1", "--non-interactive"]
 
 
 def keeper_info():
@@ -2029,6 +2034,7 @@ def status():
         "keeper": keeper_info(),
         "session_router": {"on": srv["session_router"] == "on", "version": SR_TAG.replace("sidecar-", ""), "ready": sr_ready(),
                            "fresh": SR_FRESH},
+        "panel": {k: PANEL[k] for k in ("version", "app_name", "built_by", "source_url", "developer_session_id", "developer_address", "tip")},
         "login_user": login_record()["user"],
         "master_ready": master_ready_cached(),
         "busy": jobs[busy["job"]].title if busy["job"] and not jobs[busy["job"]].done else "",
@@ -2100,12 +2106,12 @@ def apache_cert_files():
 # The relay is XEQM Labs' released package, pinned by sha256, run in a plain Ubuntu container. Each relay gets its own
 # UDP port (1190 + slot) and its own TUN device inside its own container network.
 
-SR_TAG = "sidecar-v1.1.4"
-SR_SHA256 = "feb8638cbfbddc94b753e04bea8157a22d4d2471949e28c8301a25e76856cf95"   # linux-amd64 package of SR_TAG
-SR_URL = f"https://github.com/XEQMLabs/session-router/releases/download/{SR_TAG}/session-router-xeqm-linux-amd64-{SR_TAG}.tar.xz"
+SR_TAG = PANEL["session_router"]["tag"]
+SR_SHA256 = PANEL["session_router"]["sha256_amd64"]   # linux-amd64 package of SR_TAG
+SR_URL = PANEL["session_router"]["url"].format(tag=SR_TAG)
 SR_DIR = ROOT / "relay"
 SR_PKG = SR_DIR / SR_TAG
-SR_BASE = "ubuntu:22.04"
+SR_BASE = PANEL["session_router"]["base_image"]
 SR_SOCKET = "ipc:///data/oxend.sock"
 SR_FRESH = 600    # a node that heard from its relay within this many seconds counts as connected
 
@@ -2280,6 +2286,59 @@ def act_session_router(job, p, on):
         job.say(f"{name(n)}: " + (f"connected, last relay ping {a} s ago" if a is not None and a < SR_FRESH else
                                   f"no ping from its relay yet. Check: docker logs {sr_name(n)}"))
     return True
+
+
+# --------------------------------------------------------------------------- seed nodes
+# Server > Nodes: the XEQM seed nodes from panel.json. For each one: what its DNS name points to now, whether its P2P
+# port answers (on the DNS address and on the address built into xeqm-core), and which of our nodes are connected to it.
+
+def tcp_check(ip, port, timeout=4):
+    t = time.time()
+    try:
+        with socket.create_connection((ip, port), timeout=timeout):
+            return {"open": True, "ms": int((time.time() - t) * 1000)}
+    except OSError as e:
+        return {"open": False, "error": "timed out" if isinstance(e, (socket.timeout, TimeoutError)) else (e.strerror or str(e))}
+
+
+def seed_status():
+    st = docker_states() or {}
+    who = [(0, KEEPER)] if (keeper_state() or {}).get("state") == "running" else []
+    who += [(n, name(n)) for n in SLOTS if st.get(name(n), {}).get("state") == "running"]
+
+    def conns(item):
+        n, label = item
+        try:
+            return label, rpc(n, "get_connections", timeout=6).get("connections", [])
+        except Exception:
+            return label, None
+
+    def resolve(host):
+        try:
+            return sorted({a[4][0] for a in socket.getaddrinfo(host, SEED_PORT, socket.AF_INET, socket.SOCK_STREAM)})
+        except OSError:
+            return []
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=16) as ex:
+        peers = dict(ex.map(conns, who))
+        dns = dict(zip([x["host"] for x in SEEDS], ex.map(resolve, [x["host"] for x in SEEDS])))
+        addrs = sorted({ip for x in SEEDS for ip in dns[x["host"]] + [x["ip"]]})
+        checks = dict(zip(addrs, ex.map(lambda ip: tcp_check(ip, SEED_PORT), addrs)))
+    out = []
+    for x in SEEDS:
+        ips = dns[x["host"]]
+        linked, height = [], None
+        for label, cs in peers.items():
+            for c in cs or []:
+                if c.get("ip") in set(ips + [x["ip"]]):
+                    linked.append({"node": label, "ip": c.get("ip"), "incoming": bool(c.get("incoming")), "height": c.get("height")})
+                    height = max(height or 0, int(c.get("height") or 0)) or height
+        out.append({"name": x["name"], "host": x["host"], "builtin_ip": x["ip"], "priority": bool(x.get("priority")),
+                    "dns": ips, "dns_matches": x["ip"] in ips,
+                    "ports": {ip: checks[ip] for ip in ips + ([x["ip"]] if x["ip"] not in ips else [])},
+                    "connected": linked, "height": height})
+    return {"port": SEED_PORT, "seeds": out, "checked_from": [label for _, label in who],
+            "unanswered": [label for label, cs in peers.items() if cs is None], "time": int(time.time())}
 
 
 # --------------------------------------------------------------------------- panel updates
@@ -3170,6 +3229,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.send_json(server_overview())
             elif u.path == "/api/ssl":
                 self.send_json(ssl_status())
+            elif u.path == "/api/seeds":
+                self.send_json(seed_status())
             elif u.path == "/api/updates":
                 self.send_json(update_status(fetch=urllib.parse.parse_qs(u.query).get("fetch") == ["1"]))
             elif u.path == "/api/detect-ip":

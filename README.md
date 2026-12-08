@@ -64,5 +64,6 @@ Node *n* (`snNN`) uses P2P port `9100+10n`, admin RPC `9101+10n` (local only) an
 ## Code
 
 - `init.sh`: server setup
+- `panel.json`: program globals (version, default node image, seed node, Session Router release pin, developer contact and tip address)
 - `server/xeqm_panel.py`: back end (Python 3 standard library), listens on `127.0.0.1:8088`
 - `panel/`: front end (`index.html`, `app.js`, `style.css`)

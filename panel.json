@@ -1,7 +1,7 @@
 {
   "_about": "XEQM Node Panel program globals. Part of the code, the same on every server. Restart the panel after a change.",
 
-  "version": "v1.0.2_Beta.1",
+  "version": "v1.0.3_Beta.1",
   "app_name": "XEQM Node Panel",
   "built_by": "PeerLabX",
   "source_url": "https://github.com/XEQMApps/xeqm-node-panel",

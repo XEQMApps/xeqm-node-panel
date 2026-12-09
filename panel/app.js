@@ -943,12 +943,27 @@ function waitForRestart(old) {
 /* The seed list is in panel.json. Each seed: DNS address now, the address built into the node software, whether
    port 9230 answers on each, and which of this server's nodes (and master) are connected to it. */
 /* Server > Images: every Docker image, why it is kept, and safe removal of the unused ones. */
+/* Tools > Bugs & Features: links to GitHub issues. The form opens with a title and a short outline filled in;
+   nothing is sent from this server, and nothing about it (IP, keys, wallet, settings) is included. */
+function issuesPage() {
+  const P = S.panel, base = P.source_url + "/issues", nl = "\n";
+  const link = (title, body) => `${base}/new?title=${encodeURIComponent(title)}&body=${encodeURIComponent(body)}`;
+  const bug = link("[Bug] ", `Panel version: ${P.version}${nl}${nl}What I did:${nl}${nl}What happened:${nl}${nl}What I expected:${nl}`);
+  const feat = link("[Feature] ", `Panel version: ${P.version}${nl}${nl}What I would like:${nl}${nl}Why it helps:${nl}`);
+  const a = (href, cls, text) => `<a class="btn ${cls}" href="${esc(href)}" target="_blank" rel="noopener noreferrer">${text}</a>`;
+  if (!paneOpen("issues")) return;
+  $("paneBody").innerHTML = `<div class="bwbox"><h3>On GitHub</h3>
+    <p class="small muted">Each button opens GitHub in a new tab with the form started for you. Check it, add the details, then press Submit there. Nothing is sent from this server.</p>
+    <div class="row">${a(bug, "go", "Report a bug")}${a(feat, "go", "Request a feature")}${a(base, "", "See existing issues")}</div>
+    <p class="small muted">No GitHub account? Contact the developer on Session (see Tools &gt; Updates &gt; About).</p></div>`;
+}
 /* Server > Tools: tiles for quick checks (they open in the window) and for tools that open below the tiles. */
 const PANES = {
   updates: ["Updates", "Get the newest panel from GitHub, and update the node image your nodes run.", () => loadUpdates()],
   seeds: ["Seed nodes", "The XEQM seed nodes new nodes find the network through: whether each one answers, and which of your nodes are connected to it.", () => loadSeeds()],
+  issues: ["Bugs & Features", "Found a bug, or want a feature? Tell us on GitHub. You need a free GitHub account and must be signed in to post.", () => issuesPage()],
   images: ["Docker images", "Every Docker image on this server and why it is kept. Old node images pile up after each upgrade; remove the ones nothing uses. Images in use, the node image in Settings and the Session Router base are protected.", () => loadImages()]};
-const PANE_TILES = [["updates", "Updates", "Panel version, updates and the node image"], ["seeds", "Seed nodes", "Whether the XEQM seed nodes answer"], ["images", "Docker images", "See every image and remove old ones"]];
+const PANE_TILES = [["updates", "Updates", "Panel version, updates and the node image"], ["seeds", "Seed nodes", "Whether the XEQM seed nodes answer"], ["images", "Docker images", "See every image and remove old ones"], ["issues", "Bugs & Features", "Report a bug or ask for a feature on GitHub"]];
 let toolPane = "";
 const paneOpen = k => T[cur].page === "tools" && toolPane === k && !!$("paneBody");
 function openPane(k) {

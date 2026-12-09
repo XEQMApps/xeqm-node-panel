@@ -101,7 +101,8 @@ fi
 # the panel leaves the marker file use-letsencrypt, and every later run keeps using it while it is valid for this IP.
 LE_LIVE=/etc/letsencrypt/live/xeqm-panel
 ACME_ROOT=/var/www/xeqm-acme
-install -d -m 755 "$ACME_ROOT"
+install -d -m 755 "$ACME_ROOT" "$ACME_ROOT/.well-known" "$ACME_ROOT/.well-known/acme-challenge"
+chmod 755 "$ACME_ROOT/.well-known" "$ACME_ROOT/.well-known/acme-challenge"   # Apache must read these
 CERT_FILE="$CERT_DIR/cert.pem"; KEY_FILE="$CERT_DIR/key.pem"
 if [[ -f "$CERT_DIR/use-letsencrypt" && -f "$LE_LIVE/fullchain.pem" ]] \
    && openssl x509 -in "$LE_LIVE/fullchain.pem" -noout -checkend 0 >/dev/null 2>&1 \

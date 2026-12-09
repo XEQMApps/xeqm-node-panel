@@ -19,3 +19,4 @@ __pycache__/
 /relay/
 /session-router/
 /xeqm-core/
+/tools/export-old-keys.sh

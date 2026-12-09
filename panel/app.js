@@ -112,15 +112,20 @@ const T = [
   {tab: "General status", h: "General status", p: "A one-line health summary.", action: "health", rule: "running", all: "Check all nodes"},
   {tab: "Chain height", h: "Chain height", p: "Shows how far each node has synced.", action: "height", rule: "running", all: "Check all heights"},
   {tab: "Registration status", h: "Registration status", p: "Checks each node's registration on the network.", action: "regstatus", rule: "running", all: "Check all registrations"},
-  {tab: "Scrape", h: "Scrape", p: "Reads allowed downtime from the XEQM explorer for this server's nodes, plus any extra public keys in Settings.", list: [
-    ["scrape", "Explorer report", "Show the report here", {}],
-    ["scrape", "Report to Telegram", "Also send it, and alert nodes that look down", {params: {send: true}}]]},
+  {tab: "Reports", h: "Reports", p: "Your Node ID, then each node 01-12 with its allowed downtime in blocks (2880 = the full 48 hours). Read from the network through master or a synced node on this server, not from a website. Below: the two kinds of Telegram messages, each with its own schedule.", page: "reports", list: [
+    ["report", "Preview node results", "Each node's allowed downtime. Shown here only, not sent", {}],
+    ["alerts", "Preview alerts", "What is wrong right now, and the last alerts. Shown here only, not sent", {}],
+    ["report", "Send node results", "Send the node results to Telegram now", {params: {send: true}}],
+    ["alerts", "Send alerts", "Send the alert report to Telegram now", {params: {send: true}}]]},
+  {tab: "Scrape", h: "Scrape Explorer", p: "Reads each node's allowed downtime from the public XEQM explorer, as a second opinion next to Reports. The explorer is often down, so it never raises alerts, and its schedule to Telegram is off unless you turn it on.", page: "scrape", list: [
+    ["scrape", "Preview scrape", "Read the explorer and show the results here only, not sent", {}],
+    ["scrape", "Send scrape", "Read the explorer and send the results to Telegram now", {params: {send: true}}]]},
   {tab: "Stream logs", h: "Stream service node logs", p: "Opens a live log.", action: "stream", rule: "exists", noAll: 1},
   {tab: "Last 100 logs", h: "Last 100 log lines", p: "Opens the most recent 100 log lines.", action: "logs100", rule: "exists", all: "Show all logs"},
   {tab: "Last 200 logs", h: "Last 200 log lines", p: "Opens the most recent 200 log lines.", action: "logs200", rule: "exists", all: "Show all logs"},
   {tab: "Settings", h: "Settings", p: "The config file for this server, /root/xeqm-node-panel/xeqm.cfg.", page: "settings"},
   {tab: "Updates", h: "Updates", p: "Get the newest panel from GitHub, and update the node image your nodes run.", page: "updates"},
-  {tab: "Nodes", h: "Seed nodes", p: "The XEQM seed nodes new nodes find the network through: whether each one answers, and which of your nodes are connected to it.", page: "seeds"},
+  {tab: "Seed Nodes", h: "Seed nodes", p: "The XEQM seed nodes new nodes find the network through: whether each one answers, and which of your nodes are connected to it.", page: "seeds"},
   {tab: "SSL certificate", h: "SSL certificate", p: "The certificate that secures this panel's HTTPS address. Swap the self-signed one for a free, trusted Let's Encrypt certificate: no domain name needed.", page: "ssl"},
   {tab: "Export backup", h: "Export backup", p: "Download your nodes' keys, and a synced blockchain, to your computer. Without the keys a node cannot be moved or brought back.", page: "backup"},
   {tab: "Tools", h: "Tools", p: "Check the server.", list: [
@@ -135,9 +140,9 @@ const T = [
 ];
 const GROUPS = [["Set up", ["Set up", "New node", "Public keys", "200k solo registration", "100k pool registration", "Keys list", "Import backup"]],
   ["Control", ["Start", "Restart", "Stop", "Sync with master", "Remove", "Purge data"]],
-  ["Status", ["General status", "Chain height", "Registration status", "Scrape", "Server"]],
   ["Logs", ["Stream logs", "Last 100 logs", "Last 200 logs"]],
-  ["Server", ["Settings", "Updates", "Nodes", "SSL certificate", "Export backup", "Tools", "Help", "Tip the developer"]]]
+  ["Status", ["General status", "Chain height", "Registration status", "Reports", "Scrape", "Server"]],
+  ["Server", ["Settings", "Updates", "Seed Nodes", "SSL certificate", "Export backup", "Tools", "Help", "Tip the developer"]]]
   .map(g => ({name: g[0], ids: g[1].map(n => T.findIndex(t => t.tab === n))}));
 const last = GROUPS.map(g => g.ids[0]), groupOf = i => GROUPS.findIndex(g => g.ids.includes(i));
 
@@ -206,21 +211,27 @@ function header() {
   const s = S.server;
   $("host").innerHTML = esc(s.hostname) + (S.busy ? ` · busy: ${esc(S.busy)} · <a href="#" id="busyShow">show output</a>` : "");
   if ($("busyShow")) $("busyShow").onclick = e => { e.preventDefault(); watch(S.busy_id, S.busy, false); };
-  const items = [["Node ID", s.name || "not set", s.name], ["Wallet", s.wallet_id ? short(s.wallet_id) : "not set", s.wallet_id], ["Image", s.image, s.image], ["Public IP", s.public_ip || "not set", s.public_ip]];
+  const items = [["Node ID", s.name || "not set", s.name], ["Wallet", s.wallet_id ? short(s.wallet_id) : "not set", s.wallet_id], ["Image", s.image.split("/").pop(), s.image], ["Public IP", s.public_ip || "not set", s.public_ip]];
   /* A shortened value gets a popup with the full text on hover or keyboard focus; clicking it copies. */
   const html = items.map(([k, v, t]) => t && t !== v
     ? `<div class="has-full"><dt>${k}</dt><dd tabindex="0" data-copy="${esc(t)}">${esc(v)}</dd><span class="full" role="tooltip">${esc(t)}<small>Click to copy</small></span></div>`
     : `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join("");
   if ($("info").innerHTML !== html) $("info").innerHTML = html;   // redraw only on change, so an open popup stays
   const run = S.slots.filter(x => x.container === "running"), con = run.filter(srConnected), on = srOn();
-  const [cls, text, tip] = !on ? ["idle", "Off", "Not routing through Session Router. Click to turn it on."]
-    : !run.length ? ["warn", "On · no nodes running", "Each node gets its relay when it starts."]
-    : con.length === run.length ? ["good", `Routing · ${con.length} of ${run.length} connected`, "Every running node is connected to its Session Router relay."]
-    : ["warn", `${con.length} of ${run.length} connected`, "Some nodes have not heard from their relay yet. A new relay takes a minute or two."];
+  const [cls, text, tip] = !on ? ["idle", "Off", "Session Router is off: not routing. Click the switch to turn it on."]
+    : !run.length ? ["warn", "On", "Session Router is on. No nodes are running; each gets its relay when it starts."]
+    : con.length === run.length ? ["good", `${con.length}/${run.length}`, `Routing: all ${run.length} running nodes are connected to their Session Router relay.`]
+    : ["warn", `${con.length}/${run.length}`, `${con.length} of ${run.length} running nodes are connected to their relay. A new relay takes a minute or two.`];
   const sw = `<button type="button" class="switch" role="switch" aria-checked="${on}" aria-label="Session Router" id="srSw" title="${on ? "Turn Session Router off" : "Turn Session Router on"}"><span></span></button>
     <div title="${esc(tip)}"><span class="srlabel">Session Router</span><span class="srstate"><i class="dot ${cls}"></i>${esc(text)}</span></div>`;
   if ($("sr").innerHTML !== sw) $("sr").innerHTML = sw;
+  /* Alerts: red count = problems right now (decommissioned, deregistered); amber = alerts in the last 24 hours. */
+  const a = S.alerts || {now: 0, recent: 0}, acls = a.now ? "bad" : a.recent ? "warn" : "";
+  const atip = a.now ? `${a.now} problem${a.now > 1 ? "s" : ""} right now. Click to see.` : a.recent ? `No problems right now; ${a.recent} alert${a.recent > 1 ? "s" : ""} in the last 24 hours. Click to see.` : "No alerts. Click to check now.";
+  const ab = `<button class="btn alertbtn ${acls}" id="alertsBtn" type="button" title="${esc(atip)}">Alerts${a.now || a.recent ? `<span class="count">${a.now || a.recent}</span>` : ""}</button>`;
+  if ($("alerts").innerHTML !== ab) $("alerts").innerHTML = ab;
 }
+$("alerts").addEventListener("click", e => { if (e.target.closest("#alertsBtn")) runAction("Alerts", {action: "alerts"}).catch(err => info("Alerts", err.message)); });
 $("sr").addEventListener("click", e => { if (!e.target.closest("#srSw") || !S) return;
   const on = srOn(), v = S.session_router.version, run = S.slots.filter(x => x.container === "running");
   if (on) return ask({title: "Turn Session Router off", text: "Removes the Session Router relays. Nodes keep running and keep earning: XEQM does not require Session Router yet.",
@@ -252,6 +263,8 @@ function render(force) {
   if (t.page === "ssl") loadSSL();
   if (t.page === "updates") loadUpdates();
   if (t.page === "seeds") loadSeeds();
+  if (t.page === "reports") loadReports();
+  if (t.page === "scrape") loadScrape();
   if (t.page === "import" && S) importPage();
 }
 function body(t) {
@@ -511,11 +524,11 @@ function keyPopup(x, text) {
 /* ---------------------------------------------------------------- settings */
 const FORM = {
   server: [["name", "Node ID", "Name of this server in reports and Telegram, like xsn01"], ["wallet_id", "Wallet address", "Your XEQM address. Used for new registrations"], ["public_ip", "Public IP", "Found during setup. Takes effect when a container is created again"]],
-  backup: [["keep", "Backups to keep", "Automatic key backups kept on this server. Imported backups stay until you delete them"]],
-  telegram: [["token", "Bot token", "From @BotFather"], ["chat_id", "Chat ID", "The chat or group that gets the messages"], ["daily_status", "Daily status", "A time like 12:00, or off"], ["status_every", "Frequent status", "Minutes between messages, 0 for off"], ["alerts", "Alerts", "yes or no: node restarted, backup failed, node down"]],
-  schedule: [["health_check", "Health check", "Minutes between checks. A node that stops answering is restarted. 0 for off"], ["health_fails", "Failed checks before restart", "1 restarts on the first failed check (like the old cron job); 2 waits for a second one"], ["key_backup", "Daily key backup", "A time like 03:00, or off"], ["restart_all", "Restart all nodes", "Hours, at fixed times like cron: 12 = 00:00 and 12:00 server time. Running nodes only. 0 for off"]],
-  scrape: [["explorer", "Explorer", "The XEQM explorer address"], ["extra_pubkeys", "Other nodes", "Public keys of nodes on your other servers, separated by spaces"], ["free_slots", "Free slots", "Report numbers to show as FREE"]]};
-const TITLES = {server: "This server", backup: "Key backups", telegram: "Telegram", schedule: "Schedule", scrape: "Scrape"};
+  backup: [["key_backup", "Weekly key backup", "A time like 03:00, or off", "schedule"], ["key_backup_day", "Key backup day", "mon, tue, wed, thu, fri, sat or sun (sun by default), or daily", "schedule"],
+    ["keep", "Backups to keep", "Automatic key backups kept on this server. Imported backups stay until you delete them"]],
+  telegram: [["chat_id", "Chat ID", "The chat or group that gets the messages"], ["token", "Bot token", "From @BotFather"]],
+  schedule: [["health_check", "Health check", "Minutes between checks. A node that stops answering is restarted. 0 for off"], ["health_fails", "Failed checks before restart", "1 restarts on the first failed check (like the old cron job); 2 waits for a second one"], ["restart_all", "Restart all nodes", "Hours, at fixed times like cron: 12 = 00:00 and 12:00 server time. Running nodes only. 0 for off"]]};
+const TITLES = {server: "This server", backup: "Key backups", telegram: "Telegram", schedule: "Schedule"};
 let view = "form";
 async function loadSettings() {
   try { CFG = await api("/api/config"); } catch (e) { $("pg").innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
@@ -533,14 +546,13 @@ async function loadSettings() {
     $("rawForm").onsubmit = async e => { e.preventDefault(); try { await api("/api/config/raw", {text: $("c-text").value}); toast("Saved"); refresh(); } catch (err) { $("cfgErr").textContent = err.message; $("cfgErr").hidden = false; } };
     return;
   }
-  const box = (sec, extra = "", buttons = "") => `<form class="bwbox" data-form="${sec}"><h3>${TITLES[sec]}</h3><div class="fields">${FORM[sec].map(f => fld(sec, f)).join("")}</div>${extra}<div class="row"><button class="btn go">Save</button>${buttons}</div><p class="bwmsg" role="status"></p></form>`;
+  const box = (sec, extra = "", buttons = "") => `<form class="bwbox" data-form="${sec}"><h3>${TITLES[sec]}</h3><div class="fields">${FORM[sec].map(f => fld(f[3] || sec, f)).join("")}</div>${extra}<div class="row"><button class="btn go">Save</button>${buttons}</div><p class="bwmsg" role="status"></p></form>`;
   const ipBtn = `<button class="btn" type="button" id="detectIp">Detect public IP</button>`;
   $("pg").innerHTML = `${modes}<p class="muted small">Saved in /root/xeqm-node-panel/xeqm.cfg, which only root can read. The old file is kept as xeqm.cfg.bak.</p><div class="bwgrid">
     ${box("server", "", ipBtn)}
     ${box("backup")}
     ${box("telegram", "", `<button class="btn" type="button" data-test="test_telegram">Send test message</button>${c.telegram.token_set ? `<button class="btn bad" type="button" id="clearTok">Remove token</button>` : ""}`)}
     ${box("schedule")}
-    ${box("scrape")}
     <form class="bwbox" id="pwForm" autocomplete="off"><h3>Panel login</h3>
       <p class="small muted">The user name and password for this panel. The password is stored only as a hash. Changing it logs out every other browser; this one stays logged in.</p>
       <div class="fields"><div class="fld"><label for="pwUser">User name</label><input type="text" id="pwUser" value="${esc(S.login_user || "")}" autocomplete="username" spellcheck="false"></div>
@@ -562,8 +574,9 @@ async function loadSettings() {
     run: async () => { await api("/api/logout-all", {}).catch(() => {}); location.replace("/"); }});
   document.querySelectorAll("form[data-form]").forEach(f => f.onsubmit = async e => {
     e.preventDefault(); const sec = f.dataset.form, msg = f.querySelector(".bwmsg");
-    const vals = Object.fromEntries([...f.querySelectorAll("input[data-key]")].map(i => [i.dataset.key, i.value]));
-    try { await api("/api/config", {[sec]: vals}); msg.className = "bwmsg ok"; msg.textContent = "Saved."; refresh(); if (sec === "telegram") loadSettings(); }
+    const vals = {};   // grouped by config section: a box can hold fields from more than one
+    for (const i of f.querySelectorAll("input[data-key]")) (vals[i.dataset.sec] ||= {})[i.dataset.key] = i.value;
+    try { await api("/api/config", vals); msg.className = "bwmsg ok"; msg.textContent = "Saved."; refresh(); if (sec === "telegram") loadSettings(); }
     catch (err) { msg.className = "bwmsg bad"; msg.textContent = err.message; } });
   $("detectIp").onclick = async () => { try { const r = await api("/api/detect-ip"); if (r.ip) { $("c-server-public_ip").value = r.ip; toast(`Found ${r.ip}. Save to keep it.`); } else toast("Could not find the public IP."); } catch (e) { toast(e.message); } };
   document.querySelectorAll("[data-test]").forEach(b => b.onclick = () => runAction(b.textContent, {action: b.dataset.test}).catch(e => info(b.textContent, e.message)));
@@ -573,6 +586,81 @@ async function loadSettings() {
   $("noPw").onclick = () => ask({title: "Disable password login", text: "After this, only SSH keys can log in to this server. If your key does not work, you are locked out. Test key login first.", type: "disable-password", danger: true,
     run: (v, c) => runAction("Disable password login", {action: "disable_password", confirm: c})});
   loadSsh();
+}
+/* Status > Reports: the report buttons, and what goes to Telegram on its own (stored in xeqm.cfg [telegram]). */
+const REPORT_BOXES = [
+  ["Node results", "The allowed downtime of each node, 01-12, sent on a schedule whether or not anything is wrong.",
+    [["report_minutes", "Send", "At fixed clock times, like cron: every hour = :00, every 30 min = :00 and :30", [["0", "Off"], ["15", "Every 15 min"], ["30", "Every 30 min"], ["60", "Every hour"], ["70", "Every 1 h 10 min"], ["80", "Every 1 h 20 min"], ["90", "Every 1 h 30 min"], ["100", "Every 1 h 40 min"], ["110", "Every 1 h 50 min"], ["120", "Every 2 hours"], ["180", "Every 3 hours"], ["240", "Every 4 hours"], ["360", "Every 6 hours"], ["480", "Every 8 hours"], ["720", "Every 12 hours"], ["1440", "Daily at 00:00"]]]]],
+  ["Alerts", "Sent only when something is wrong: a node decommissioned, deregistered or active again. Also when the health check restarts a node, or a key backup or upgrade stops.",
+    [["alerts", "Alerts", "yes or no"], ["alert_every", "Check the network every", "Minutes, 5 to 60. Each problem is sent once, not on every check"]]],
+  ["Server status", "Optional: CPU, memory, disk and each node's status line.",
+    [["daily_status", "Daily status", "A time like 12:00, or off"], ["status_every", "Frequent status", "Minutes between messages, 0 for off"]]]];
+/* What each schedule is set to right now, shown at the right of its box title. */
+function reportState(b, t) {
+  const ready = t.token_set && t.chat_id, on = [b === 0 ? +t.report_minutes > 0 : b === 1 ? t.alerts === "yes" : t.daily_status !== "off" || +t.status_every > 0][0];
+  const rm = +t.report_minutes, what = b === 0 ? (rm < 60 ? `every ${rm} min` : rm === 60 ? "every hour" : rm === 1440 ? "daily at 00:00" : rm % 60 ? `every ${Math.floor(rm / 60)} h ${rm % 60} min` : `every ${rm / 60} hours`)
+    : b === 1 ? `checks every ${t.alert_every} min`
+    : [t.daily_status !== "off" ? `daily at ${t.daily_status}` : "", +t.status_every > 0 ? `every ${t.status_every} min` : ""].filter(Boolean).join(", ");
+  if (!on) return `<span class="pill idle">Off</span>`;
+  return ready ? `<span class="pill good">On · ${esc(what)}</span>` : `<span class="pill warn" title="Nothing is sent until Telegram is set up">On · ${esc(what)} · Telegram not set up</span>`;
+}
+async function loadReports() {
+  let c; try { c = await api("/api/config"); } catch (e) { $("pg").innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
+  const t = c.telegram, ready = t.token_set && t.chat_id;
+  const gate = ready ? "" : `<p class="gate">Telegram is not set up yet, so nothing is sent. Add the Chat ID and Bot token first. <button class="btn" data-goto="Settings">Go to Settings</button></p>`;
+  $("pg").innerHTML = `${gate}<div class="tiles">${T[cur].list.map((x, k) => `<button class="tile" data-card="${k}"><b>${x[1]}</b><span>${x[2]}</span></button>`).join("")}</div>
+    <div class="bwgrid">${REPORT_BOXES.map(([title, about, fields], b) => `<form class="bwbox" data-rep="${b}"><h3 class="boxhead">${title}${reportState(b, t)}</h3><p class="small muted">${about}</p><div class="fields">${fields.map(([k, label, help, opts]) =>
+      `<div class="fld"><label for="r-${k}">${label}</label>${opts ? `<select id="r-${k}" data-key="${k}">${opts.map(([v, l]) => `<option value="${v}" ${v === t[k] ? "selected" : ""}>${l}</option>`).join("")}</select>` : `<input type="text" id="r-${k}" data-key="${k}" value="${esc(t[k])}" autocomplete="off" spellcheck="false">`}<span class="small">${help}</span></div>`).join("")}</div>
+    <div class="row"><button class="btn go">Save</button></div><p class="bwmsg" role="status"></p></form>`).join("")}</div>`;
+  document.querySelectorAll("form[data-rep]").forEach(f => f.onsubmit = async e => { e.preventDefault(); const vals = {}, msg = f.querySelector(".bwmsg");
+    for (const i of f.querySelectorAll("[data-key]")) vals[i.dataset.key] = i.value.trim();
+    try { await api("/api/config", {telegram: vals}); Object.assign(t, vals); f.querySelector("h3 .pill").outerHTML = reportState(+f.dataset.rep, t); msg.className = "bwmsg ok"; msg.textContent = "Saved."; }
+    catch (err) { msg.className = "bwmsg bad"; msg.textContent = err.message; } });
+}
+/* Status > Scrape: the explorer address and which nodes to read (stored in xeqm.cfg [scrape]). */
+const SCRAPE_FORM = [["explorer", "Explorer", "The XEQM explorer address"],
+  ["free_slots", "Free slots", "Numbers to show as FREE, like 7 14"]];
+const SCRAPE_EVERY = [["0", "Off"], ["15", "Every 15 min"], ["30", "Every 30 min"], ["60", "Every hour"], ["120", "Every 2 hours"], ["360", "Every 6 hours"], ["720", "Every 12 hours"]];
+function scrapeState(c) {
+  const m = +c.scrape.scrape_minutes, what = m < 60 ? `every ${m} min` : m === 60 ? "every hour" : `every ${m / 60} hours`, t = c.telegram;
+  if (!m) return `<span class="pill idle">Off</span>`;
+  return t.token_set && t.chat_id ? `<span class="pill good">On · ${what}</span>` : `<span class="pill warn" title="Nothing is sent until Telegram is set up">On · ${what} · Telegram not set up</span>`;
+}
+async function loadScrape() {
+  let c; try { c = await api("/api/config"); } catch (e) { $("pg").innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
+  const keys = (c.scrape.extra_pubkeys.match(/[0-9a-f]{64}/g) || []);
+  const rows = keys.map((k, i) => `<tr><td>${13 + i}</td><td class="cmd">${k}</td><td><button class="btn bad" type="button" data-rm="${i}">Remove</button></td></tr>`).join("");
+  $("pg").innerHTML = `<div class="tiles">${T[cur].list.map((x, k) => `<button class="tile" data-card="${k}"><b>${x[1]}</b><span>${x[2]}</span></button>`).join("")}</div>
+    <div class="bwgrid">
+    <form class="bwbox" id="scrForm"><h3>Scrape settings</h3><div class="fields">${SCRAPE_FORM.map(([k, label, help]) =>
+      `<div class="fld"><label for="s-${k}">${label}</label><input type="text" id="s-${k}" data-key="${k}" value="${esc(c.scrape[k])}" autocomplete="off" spellcheck="false"><span class="small">${help}</span></div>`).join("")}</div>
+    <div class="row"><button class="btn go">Save</button></div><p class="bwmsg" role="status"></p></form>
+    <form class="bwbox" id="schForm"><h3 class="boxhead">Schedule${scrapeState(c)}</h3><p class="small muted">Sends the scrape to Telegram at fixed clock times, like cron. If the explorer is down, the message is just "Explorer down".</p>
+      <div class="fields"><div class="fld"><label for="s-scrape_minutes">Send</label><select id="s-scrape_minutes">${SCRAPE_EVERY.map(([v, l]) => `<option value="${v}" ${v === c.scrape.scrape_minutes ? "selected" : ""}>${l}</option>`).join("")}</select><span class="small">Every hour = :00, every 30 min = :00 and :30</span></div></div>
+      <div class="row"><button class="btn go">Save</button></div><p class="bwmsg" role="status"></p></form>
+    <div class="bwbox"><h3>Other nodes</h3><p class="small muted">Nodes on your other servers to include in the scrape. They are listed from 13, after this server's 01-12.</p>
+      ${keys.length ? `<div class="scrollx"><table class="spec"><thead><tr><th>#</th><th>Public key</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : `<p class="muted">No other nodes yet.</p>`}
+      <form id="addNode" class="fields" autocomplete="off"><div class="fld"><label for="s-add">Add a node</label><input type="text" id="s-add" placeholder="64-character public key" spellcheck="false"><span class="small">Paste one or more public keys, separated by spaces</span></div></form>
+      <div class="row"><button class="btn go" type="submit" form="addNode">Add</button></div><p class="bwmsg" id="addMsg" role="status"></p></div></div>`;
+  $("schForm").onsubmit = async e => { e.preventDefault(); const f = $("schForm"), msg = f.querySelector(".bwmsg"), v = $("s-scrape_minutes").value;
+    try { await api("/api/config", {scrape: {scrape_minutes: v}}); c.scrape.scrape_minutes = v; f.querySelector("h3 .pill").outerHTML = scrapeState(c); msg.className = "bwmsg ok"; msg.textContent = "Saved."; }
+    catch (err) { msg.className = "bwmsg bad"; msg.textContent = err.message; } };
+  const saveKeys = async list => { await api("/api/config", {scrape: {extra_pubkeys: list.join(" ")}}); await loadScrape(); };
+  $("addNode").onsubmit = async e => { e.preventDefault(); const say = t => { $("addMsg").className = "bwmsg bad"; $("addMsg").textContent = t; };
+    const v = $("s-add").value.trim().toLowerCase(), add = v.split(/[\s,]+/).filter(Boolean);
+    if (!add.length) return say("Paste a public key first.");
+    const bad = add.filter(k => !/^[0-9a-f]{64}$/.test(k));
+    if (bad.length) return say(`Not a public key (64 characters, 0-9 and a-f): ${short(bad[0])}`);
+    const fresh = add.filter((k, i) => !keys.includes(k) && add.indexOf(k) === i);
+    if (!fresh.length) return say("Already in the list.");
+    try { await saveKeys([...keys, ...fresh]); toast(`Added ${fresh.length} node${fresh.length > 1 ? "s" : ""}`); } catch (err) { say(err.message); } };
+  document.querySelectorAll("[data-rm]").forEach(b => b.onclick = () => { const i = +b.dataset.rm;
+    ask({title: "Remove from the scrape", text: `Remove node ${13 + i} (${short(keys[i])}) from the scrape list? Only the list changes; the node itself is not touched. Nodes after it move up one number.`,
+      danger: true, run: () => saveKeys(keys.filter((_, j) => j !== i)).then(() => { shut(); toast("Removed"); })}); });
+  $("scrForm").onsubmit = async e => { e.preventDefault(); const f = $("scrForm"), vals = {}, msg = f.querySelector(".bwmsg");
+    for (const i of f.querySelectorAll("input[data-key]")) vals[i.dataset.key] = i.value.trim();
+    try { await api("/api/config", {scrape: vals}); msg.className = "bwmsg ok"; msg.textContent = "Saved."; }
+    catch (err) { msg.className = "bwmsg bad"; msg.textContent = err.message; } };
 }
 /* Node image: name, whether it is downloaded, which nodes run an older one, and the buttons to update. */
 function imageBox() {
@@ -623,7 +711,7 @@ async function download(url) {
   return name;
 }
 async function loadBackups() {
-  $("pg").innerHTML = `<div class="tiles"><button class="tile" id="bkExport"><b>Export keys</b><span>Checks every node's keys, then downloads them to this computer as one small file</span></button><button class="tile" id="bkKeys"><b>Key backup on this server</b><span>Saves a checked copy here only. One is also made every day and before a purge</span></button></div>
+  $("pg").innerHTML = `<div class="tiles"><button class="tile" id="bkExport"><b>Export keys</b><span>Checks every node's keys, then downloads them to this computer as one small file</span></button><button class="tile" id="bkKeys"><b>Key backup on this server</b><span>Saves a checked copy here only. One is also made every week and before a purge</span></button></div>
     <p class="small muted">The file holds each node's key_ed25519 and key_bls, which is the node's identity. Keep it private and somewhere safe. Bring it back with Set up &gt; Import backup, on this server or a new one.</p>
     <h3 class="sec-title">Key backups on this server</h3><div id="bkTable" class="muted">Loading…</div>
     <h3 class="sec-title">Blockchain</h3><p class="small muted">Download a synced blockchain so a new server does not sync from zero. Bring it back with Set up &gt; Import backup.</p><div id="chainBox" class="muted">Loading…</div>`;
@@ -873,7 +961,7 @@ async function loadSeeds() {
       <td>${con ? [...new Set(x.connected.map(c => c.node))].map(esc).join(", ") : `<span class="muted">none</span>`}${x.height ? `<br><span class="small muted">height ${num(x.height)}</span>` : ""}</td></tr>`; }).join("");
   const moved = r.seeds.filter(x => x.dns.length && !x.dns_matches).map(x => x.name);
   $("pg").innerHTML = `<div class="scrollx"><table class="spec seeds"><thead><tr><th>Seed</th><th>Status</th><th>DNS address now</th><th>Built into the node</th><th>Our nodes connected</th></tr></thead><tbody>${rows}</tbody></table></div>
-    ${moved.length ? `<p class="gate">${esc(moved.join(", "))}: the DNS name points somewhere other than the address built into the node software. Nodes try the built-in address; the DNS address is used only where a node is given the name (priority seeds).</p>` : ""}
+    ${moved.length ? `<p class="gate seednote">${esc(moved.join(", "))}: the DNS name points somewhere other than the address built into the node software. Nodes try the built-in address; the DNS address is used only where a node is given the name (priority seeds).</p>` : ""}
     <p class="small muted">Port ${r.port} tested from this server just now. "Connected" uses ${r.checked_from.length ? esc(r.checked_from.join(", ")) : "no running node: start master or a node to see connections"}${r.unanswered.length ? ` (${esc(r.unanswered.join(", "))} did not answer)` : ""}. An open port only means something is listening; a seed can still refuse the node handshake. The list is in panel.json.</p>
     <div class="row"><button class="btn" id="seedCheck">Check again</button></div>`;
   $("seedCheck").onclick = () => { $("seedCheck").disabled = true; $("seedCheck").textContent = "Checking…"; loadSeeds(); };
@@ -888,7 +976,7 @@ function copyText(text, what) {
 }
 function tipPage() {
   const TIP = {...S.panel.tip, address: S.panel.developer_address};
-  let amount = TIP.amounts[1];
+  let amount = TIP.amounts[0];
   $("pg").innerHTML = `${TIP.test ? `<p class="gate">Test address: this is a made-up address for trying the page, not the developer's real one. A wallet refuses it. Do not try to send anything to it.</p>` : ""}
     <div class="bwgrid">
       <div class="bwbox"><h3>Developer address</h3><p class="tipline" id="tipAddr">${esc(TIP.address)}</p>
@@ -904,7 +992,7 @@ function tipPage() {
   };
   $("tipAmts").querySelectorAll("[data-tip]").forEach(b => b.onclick = () => { amount = +b.dataset.tip; $("tipAmt").value = ""; $("tipMsg").textContent = ""; show(); });
   $("tipAmt").oninput = () => { const v = $("tipAmt").value.trim();
-    if (!v) { amount = TIP.amounts[1]; $("tipMsg").textContent = ""; return show(); }
+    if (!v) { amount = TIP.amounts[0]; $("tipMsg").textContent = ""; return show(); }
     const ok = /^\d{1,9}(\.\d{1,9})?$/.test(v) && +v > 0;
     $("tipMsg").className = "bwmsg " + (ok ? "" : "bad"); $("tipMsg").textContent = ok ? "" : "Enter an amount like 75 or 12.5.";
     amount = ok ? +v : 0; show(); };

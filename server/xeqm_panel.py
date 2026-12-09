@@ -8,7 +8,7 @@ Layout: everything lives in the panel's own folder (/root/xeqm-node-panel, the g
 The data below is in .gitignore, so git pull never touches it:
   xeqm.cfg                 the only config file (mode 600)
   nodes/snNN/data/         node data folder, mounted as /data in container snNN
-  backups/keys/<stamp>/    dated key backups (made daily, before a purge, on export, or imported)
+  backups/keys/<stamp>/    dated key backups (made weekly, before a purge, on export, or imported)
   logs/                    panel and action logs, saved node logs
 """
 import argparse
@@ -99,25 +99,30 @@ SCHEMA = {
         "session_router": (PANEL["defaults"]["session_router"], r"(on|off)", "on or off"),   # the header switch changes it
     },
     "backup": {
-        "keep": ("30", r"([1-9]\d{0,2})", "a number from 1 to 999"),
+        "keep": ("10", r"([1-9]\d{0,2})", "a number from 1 to 999"),
     },
     "telegram": {
         "token": ("", r"\d{5,12}:[A-Za-z0-9_-]{30,50}", "a bot token from @BotFather"),
         "chat_id": ("", r"-?\d{3,20}", "a chat ID, like -1001234567890"),
-        "daily_status": ("12:00", f"(off|{HHMM})", "off or a time like 12:00"),
+        "daily_status": ("off", f"(off|{HHMM})", "off or a time like 12:00"),
         "status_every": ("0", r"\d{1,4}", "minutes, 0 for off"),
-        "alerts": ("yes", r"(yes|no)", "yes or no"),
+        # Node results at fixed clock times, like cron: 30 = :00 and :30, 60 = the top of every hour, 1440 = midnight.
+        "report_minutes": ("0", r"(0|15|30|60|70|80|90|100|110|120|180|240|360|480|720|1440)", "0 (off), 15, 30, 60 to 120 in steps of 10, 180, 240, 360, 480, 720 or 1440 minutes"),
+        "alerts": ("no", r"(yes|no)", "yes or no"),
+        "alert_every": ("10", r"([5-9]|[1-5]\d|60)", "minutes from 5 to 60"),
+    },
+    "scrape": {   # Status > Scrape: reads the public explorer, on demand or on a schedule (off by default)
+        "explorer": (PANEL["defaults"]["explorer"], r"https://[A-Za-z0-9.-]+(:\d+)?", "an https address"),
+        "extra_pubkeys": ("", r"[0-9a-f]{64}([ ,]+[0-9a-f]{64})*", "public keys (64 hex characters) separated by spaces"),
+        "free_slots": ("", r"\d{1,3}([ ,]+\d{1,3})*", "numbers separated by spaces"),
+        "scrape_minutes": ("0", r"(0|15|30|60|120|360|720)", "0 (off), 15, 30, 60, 120, 360 or 720 minutes"),   # to Telegram, like cron
     },
     "schedule": {
         "health_check": ("10", r"\d{1,4}", "minutes, 0 for off"),
         "health_fails": ("1", r"[1-5]", "1 to 5"),
         "key_backup": ("03:00", f"(off|{HHMM})", "off or a time like 03:00"),
+        "key_backup_day": ("sun", r"(mon|tue|wed|thu|fri|sat|sun|daily)", "a day like sun, or daily"),
         "restart_all": ("12", r"(0|[1-9]|1\d|2[0-4])", "hours from 1 to 24, 0 for off"),
-    },
-    "scrape": {
-        "explorer": (PANEL["defaults"]["explorer"], r"https://[A-Za-z0-9.-]+(:\d+)?", "an https address"),
-        "extra_pubkeys": ("", r"[0-9a-f]{64}([ ,]+[0-9a-f]{64})*", "public keys (64 hex characters) separated by spaces"),
-        "free_slots": ("", r"\d{1,3}([ ,]+\d{1,3})*", "numbers separated by spaces"),
     },
 }
 SLOT_SCHEMA = {
@@ -150,6 +155,10 @@ def load_cfg():
         p = new_parser()
         if CFG.exists():
             p.read(CFG, encoding="utf-8")
+        old = p.get("telegram", "report_every", fallback="") if p.has_section("telegram") else ""
+        if re.fullmatch(r"\d{1,2}", old) and not p.has_option("telegram", "report_minutes"):   # older panels: hours
+            h = int(old)
+            p.set("telegram", "report_minutes", str(min((m for m in (0, 60, 120, 180, 240, 360, 480, 720, 1440) if m >= h * 60), default=1440)))
         for sec, keys in SCHEMA.items():
             if not p.has_section(sec):
                 p.add_section(sec)
@@ -335,6 +344,9 @@ def telegram_send(p, text):
 
 
 def alert(text):
+    """Every alert is written to logs/alerts.log (Status > Reports > Preview alerts shows the last ones), and sent to
+    Telegram if alerts are on."""
+    log_line("alerts.log", text)
     p = load_cfg()
     if p["telegram"]["alerts"] == "yes":
         telegram_send(p, f"{p['server']['name'] or socket.gethostname()}: {text}")
@@ -1038,7 +1050,7 @@ def backup_manifest(d):
 
 def prune_backups(job, p):
     """Keep the newest automatic backups. Imported backups are only removed by hand."""
-    keep = int(p["backup"]["keep"] or 30)
+    keep = int(p["backup"]["keep"] or 10)
     auto = sorted(x for x in KEY_BACKUPS.iterdir() if STAMP.match(x.name) and backup_manifest(x).get("source") != "import")
     old = auto[:-keep]
     for x in old:
@@ -1659,38 +1671,208 @@ def act_keeper_load(job, p, fname):
     return act_keeper_start(job, p)
 
 
+# --------------------------------------------------------------------------- reports and alerts
+# Two different things:
+#   Report: "<Node ID>" then 01..12 with each node's allowed downtime. Shown on demand (Status > Reports) and sent to
+#           Telegram every few hours (Status > Reports > Report every).
+#   Alert:  a Telegram message only when something is wrong (a node decommissioned or deregistered, restarted by the
+#           health check, a backup failed). Sent once when it happens, not with every report.
+# Allowed downtime comes from the network itself, not from a website: a synced daemon here (master first, then any
+# running node) answers get_service_nodes.
+
+def network_source():
+    """A running daemon here that is in sync with the network, or None. Master first."""
+    st = docker_states() or {}
+    ks = keeper_state()
+    cand = ([0] if ks and ks["state"] == "running" else []) + [n for n in SLOTS if st.get(name(n), {}).get("state") == "running"]
+    for n in cand:
+        try:
+            info = rpc(n, "get_info", timeout=5)
+        except Exception:
+            continue
+        h, t = int(info.get("height") or 0), int(info.get("target_height") or 0)
+        if h and (not t or h >= t - 5):
+            return n
+    return None
+
+
+def network_states(p):
+    """{slot: state} for this server's nodes, from the network. state is None for an empty slot (FREE), "missing"
+    for keys the network does not know, else the get_service_nodes entry. Raises UserError if nothing can ask."""
+    keys = {n: p[name(n)]["pubkey"] or key_pubkey_from_file(n) for n in SLOTS}
+    src = network_source()
+    if src is None:
+        raise UserError("Cannot check: master or a synced node must be running on this server to ask the network.")
+    found = {}
+    if any(keys.values()):
+        try:
+            r = rpc(src, "get_service_nodes", {"service_node_pubkeys": [k for k in keys.values() if k],
+                    "fields": ["service_node_pubkey", "active", "funded", "earned_downtime_blocks"]}, timeout=30)
+        except Exception as e:
+            raise UserError(f"{'master' if src == 0 else name(src)} did not answer: {e}")
+        found = {e.get("service_node_pubkey"): e for e in r.get("service_node_states", [])}
+    return {n: (found.get(k, "missing") if k else None) for n, k in keys.items()}
+
+
+def report_value(e):
+    if e is None:
+        return "FREE"
+    if e == "missing":
+        return "NOT REGISTERED"
+    if not e.get("funded"):
+        return "AWAITING"
+    if e.get("active"):
+        return str(int(e.get("earned_downtime_blocks") or 0))
+    return f"DOWN ({int(e.get('earned_downtime_blocks') or 0)} blocks to deregistration)"
+
+
+def act_report(job, p, send):
+    head = p["server"]["name"] or socket.gethostname()
+    try:
+        states = network_states(p)
+    except UserError as e:
+        if send:
+            telegram_send(p, f"{head}\n{e}")
+        raise
+    report = [head] + [f"{n:02d}: {report_value(states[n])}" for n in SLOTS]
+    for line in report:
+        job.say(line)
+    if send:
+        ok, msg = telegram_send(p, "\n".join(report))
+        job.say(msg)
+    return True
+
+
+def act_alerts(job, p, send):
+    """The alert report: what is wrong right now, and the alerts of the last 24 hours. Preview, or send it to Telegram."""
+    head = f"{p['server']['name'] or socket.gethostname()} ALERTS"
+    try:
+        states = check_network_alerts(p, send=False)
+        now = list(net_alerts["problems"])
+        info = [f"{name(n)}: not registered on the network yet" for n, e in states.items() if e == "missing" and n not in net_seen]
+    except UserError as e:
+        now, info = [str(e)], []
+    report = [head] + (now or ["No problems right now."]) + info
+    recent = recent_alerts()
+    report += ["", "Last 24 hours:"] + ([re.sub(r"^(\S{10})T(\d\d:\d\d)\S* ", r"\1 \2 ", x) for x in recent[-10:]] or ["no alerts"])
+    for line in report:
+        job.say(line)
+    if send:
+        ok, msg = telegram_send(p, "\n".join(report))
+        job.say(msg)
+    return True
+
+
+net_seen = {}   # slot -> "ok" / "down" / "missing", so each problem is alerted once
+net_alerts = {"problems": [], "checked": 0}   # what is wrong right now; the header's Alerts button shows the count
+
+
+def check_network_alerts(p, send=True):
+    """Runs every alert_every minutes whether or not Telegram alerts are on: it keeps the header's Alerts button up to
+    date. alert() writes each new problem to alerts.log and sends it to Telegram only if alerts are on."""
+    try:
+        states = network_states(p)
+    except UserError as e:
+        if not send:
+            raise
+        return None
+    problems = []
+    for n, e in states.items():
+        was = net_seen.get(n)
+        if e is None or (isinstance(e, dict) and not e.get("funded")):
+            net_seen.pop(n, None)
+            continue
+        now = "missing" if e == "missing" else "ok" if e.get("active") else "down"
+        if now == "missing" and was not in ("ok", "down", "gone"):
+            continue                                           # never registered yet (a new node): not a problem
+        if now == "missing":
+            now = "gone"
+            problems.append(f"{name(n)} is deregistered")
+        elif now == "down":
+            left = int(e.get("earned_downtime_blocks") or 0)
+            problems.append(f"{name(n)} is DECOMMISSIONED: {left} blocks (about {left * 2 // 60} h) until deregistration")
+        net_seen[n] = now
+        if not send:
+            continue
+        if now == "down" and was != "down":
+            alert(problems[-1] + ".")
+        elif now == "gone" and was in ("ok", "down"):
+            alert(f"{name(n)} is no longer registered on the network (deregistered).")
+        elif now == "ok" and was == "down":
+            alert(f"{name(n)} is active again.")
+    net_alerts.update(problems=problems, checked=time.time())
+    return states
+
+
+def recent_alerts(hours=24):
+    """Alerts written to alerts.log in the last hours."""
+    f = LOGS / "alerts.log"
+    if not f.exists():
+        return []
+    with open(f, "rb") as fh:
+        fh.seek(max(0, f.stat().st_size - 16384))
+        lines = fh.read().decode("utf-8", "replace").splitlines()
+    since = (datetime.datetime.now() - datetime.timedelta(hours=hours)).isoformat(timespec="seconds")
+    return [x for x in lines if x[:19] >= since and re.match(r"\d{4}-\d\d-\d\dT", x)]
+
+
 # --------------------------------------------------------------------------- scrape
+# Status > Scrape reads each node's page on the public explorer. A second opinion next to Reports, which asks the
+# network through this server's own daemon. The explorer is often down, so it never raises alerts, and its schedule
+# (scrape_minutes) is off by default.
+
+def explorer_downtime(base, pk):
+    """Allowed downtime from the explorer's page for one node: (value, error)."""
+    try:
+        req = urllib.request.Request(f"{base.rstrip('/')}/sn/{pk}", headers={"User-Agent": "xeqm-panel"})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            page = r.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        return ("NOT REGISTERED", "") if e.code == 404 else ("", f"explorer answered {e.code}")
+    except (OSError, urllib.error.URLError) as e:
+        return "", str(getattr(e, "reason", e))
+    text = re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", page)))
+    m = re.search(r"Allowed Downtime\s*:?\s*([0-9][0-9,.]*)", text, re.I)
+    if m:
+        return m.group(1).replace(",", ""), ""
+    if re.search(r"Service Node Lookup\s+Not Registered|Invalid search request", text, re.I):   # a key the explorer does not know
+        return "NOT REGISTERED", ""
+    return "", "no allowed downtime on the page"
+
 
 def act_scrape(job, p, send):
     s = p["scrape"]
-    own = [(name(n), p[name(n)]["pubkey"]) for n in SLOTS if p[name(n)]["pubkey"]]
-    extra = [(f"x{i + 1:02d}", k) for i, k in enumerate(re.findall(r"[0-9a-f]{64}", s["extra_pubkeys"]))]
-    free = set(re.findall(r"\d+", s["free_slots"]))
-    if not own and not extra:
-        raise UserError("No public keys yet. Get them with Public keys, or add others in Settings > Scrape.")
-    report = [f"{p['server']['name'] or 'NODE'} RESULTS"]
-    for label, pk in own + extra:
-        if label.lstrip("snx").lstrip("0") in free:
-            report.append(f"{label}: FREE")
-            continue
-        try:
-            req = urllib.request.Request(f"{s['explorer'].rstrip('/')}/sn/{pk}", headers={"User-Agent": "xeqm-panel"})
-            with urllib.request.urlopen(req, timeout=20) as r:
-                page = r.read().decode("utf-8", "replace")
-            text = re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", page)))
-            m = re.search(r"Allowed Downtime\s*:?\s*([0-9][0-9,.]*\s*(blocks?)?[^A-Z]{0,40})", text)
-            value = m.group(1).replace("blocks", "").strip() if m else ""
-        except (OSError, urllib.error.URLError) as e:
-            value = ""
-            job.say(f"{label}: explorer error {e}")
-        if value:
-            report.append(f"{label}: {value}")
+    free = {int(x) for x in re.findall(r"\d+", s["free_slots"])}
+    rows = [(n, p[name(n)]["pubkey"] or key_pubkey_from_file(n)) for n in SLOTS]
+    rows += [(len(SLOTS) + 1 + i, k) for i, k in enumerate(re.findall(r"[0-9a-f]{64}", s["extra_pubkeys"]))]   # 13, 14, ...
+    ask = [(n, pk) for n, pk in rows if pk and n not in free]
+    if not ask:
+        raise UserError("No public keys yet. Get them with Public keys, or add other nodes below.")
+    job.say(f"Reading {len(ask)} node page{'s' if len(ask) > 1 else ''} on {s['explorer']} ...")
+    with concurrent.futures.ThreadPoolExecutor(6) as ex:
+        got = dict(zip([n for n, _ in ask], ex.map(lambda x: explorer_downtime(s["explorer"], x[1]), ask)))
+    for n, (_, err) in got.items():
+        if err:
+            log_line("panel.log", f"scrape {n:02d}: {err}")
+    head = f"{p['server']['name'] or socket.gethostname()} SCRAPE"
+    if all(err for _, err in got.values()):
+        log_line("panel.log", f"scrape: explorer down ({next(iter(got.values()))[1]})")
+        if send:
+            telegram_send(p, f"{head}\nExplorer down")
+        raise UserError("Explorer down")
+    report = [head]
+    for i, (n, pk) in enumerate(rows):
+        if i and n > len(SLOTS) and (n - 1) % len(SLOTS) == 0:   # a line before 13, 25, 37, like the old report
+            report.append("--------")
+        tag = f" {pk[:4]}...{pk[-4:]}" if pk else ""   # a piece of the public key, to tell the nodes apart
+        if n in free or not pk:
+            value = "FREE"
         else:
-            report.append(f"{label}: DOWN")
-            if send:
-                alert(f"{label} looks DOWN on the explorer.")
-        job.say(report[-1])
-        time.sleep(1)
+            value, err = got[n]
+            value = value or "no answer"   # the reason goes to panel.log, not into the report
+        report.append(f"{n:02d}:{tag} {value}")
+    for line in report:
+        job.say(line)
     if send:
         ok, msg = telegram_send(p, "\n".join(report))
         job.say(msg)
@@ -1815,8 +1997,12 @@ def server_action(action, params, confirm):
         return start_job("remove master", True, act_keeper_remove, p)
     if action == "keeper_load":
         return start_job("load master", True, act_keeper_load, p, str(params.get("name", "")))
+    if action == "report":
+        return start_job("report", False, act_report, p, bool(params.get("send")))
     if action == "scrape":
         return start_job("scrape", False, act_scrape, p, bool(params.get("send")))
+    if action == "alerts":
+        return start_job("alerts", False, act_alerts, p, bool(params.get("send")))
     if action == "add_ssh_key":
         return start_job("add SSH key", True, act_add_ssh_key, str(params.get("key", "")))
     if action == "disable_password":
@@ -2036,6 +2222,7 @@ def status():
                            "fresh": SR_FRESH},
         "panel": {k: PANEL[k] for k in ("version", "app_name", "built_by", "source_url", "developer_session_id", "developer_address", "tip")},
         "login_user": login_record()["user"],
+        "alerts": {"now": len(net_alerts["problems"]), "recent": len(recent_alerts()), "checked": net_alerts["checked"]},
         "master_ready": master_ready_cached(),
         "busy": jobs[busy["job"]].title if busy["job"] and not jobs[busy["job"]].done else "",
         "busy_id": busy["job"] if busy["job"] and not jobs[busy["job"]].done else "",
@@ -2289,7 +2476,7 @@ def act_session_router(job, p, on):
 
 
 # --------------------------------------------------------------------------- seed nodes
-# Server > Nodes: the XEQM seed nodes from panel.json. For each one: what its DNS name points to now, whether its P2P
+# Server > Seed Nodes: the XEQM seed nodes from panel.json. For each one: what its DNS name points to now, whether its P2P
 # port answers (on the DNS address and on the address built into xeqm-core), and which of our nodes are connected to it.
 
 def tcp_check(ip, port, timeout=4):
@@ -2550,7 +2737,11 @@ def act_ssl_issue(job, p, staging):
         if not v or v < CERTBOT_MIN:
             raise UserError(f"Certbot {'.'.join(map(str, v)) if v else 'is not installed'}; certificates for an IP address need version 5.4 or newer.")
     job.say(f"Certbot {'.'.join(map(str, v))}.")
-    (ACME_ROOT / ".well-known" / "acme-challenge").mkdir(parents=True, exist_ok=True)
+    # Apache (www-data) must be able to read the challenge files. The panel runs with umask 077, so folders it creates
+    # are root-only unless their mode is set here; that made Let's Encrypt's check fail with 403.
+    for d in (ACME_ROOT, ACME_ROOT / ".well-known", ACME_ROOT / ".well-known" / "acme-challenge"):
+        d.mkdir(exist_ok=True)
+        d.chmod(0o755)
     try:
         renewal = LE_RENEWAL.read_text() if LE_RENEWAL.exists() else ""
     except OSError:
@@ -2679,9 +2870,35 @@ def scheduler():
                 log_line("actions.log", "scheduled restart of all nodes")
 
             kb = p["schedule"]["key_backup"]
-            if kb != "off" and hhmm == kb and last.get("key_backup") != today and idle:
+            kd = p["schedule"]["key_backup_day"]   # weekly on this day (sun by default), or daily
+            if kb != "off" and hhmm == kb and kd in ("daily", now.strftime("%a").lower()) and last.get("key_backup") != today and idle:
                 last["key_backup"] = today
                 start_job("scheduled key backup", True, lambda j: do_key_backup(j, p) is not None or not any(has_keys(n) for n in SLOTS))
+
+            # Node results to Telegram at fixed clock times, like cron: every report_minutes counted from midnight
+            # (30 = :00 and :30, 60 = the top of every hour). Sent within the first minutes of each slot, once.
+            # Counted in local minutes since 1970, so intervals that do not divide a day (70, 100, 110) keep an even
+            # beat across midnight; the ones that do (30, 60, 120, 1440) land on :00 / midnight as before.
+            mins = int((time.time() + now.astimezone().utcoffset().total_seconds()) // 60)
+
+            def due(key, every):   # every `every` minutes at fixed clock times, once per slot
+                if not every or not p["telegram"]["token"] or mins % every >= min(5, every) or last.get(key) == mins // every:
+                    return False
+                last[key] = mins // every
+                return True
+
+            if due("report", int(p["telegram"]["report_minutes"] or 0)):
+                start_job("scheduled node results", False, act_report, p, True)
+            # Scrape of the public explorer to Telegram, same clock times. Off by default; "Explorer down" when it is.
+            if due("scrape", int(p["scrape"]["scrape_minutes"] or 0)):
+                start_job("scheduled scrape", False, act_scrape, p, True)
+
+            # Alerts: look at the network every alert_every minutes (10 by default); a message only when a node's
+            # state turns bad (or recovers).
+            # Runs even with Telegram alerts off, so the header's Alerts button is always current.
+            if time.time() - last.get("net", 0) >= int(p["telegram"]["alert_every"] or 10) * 60:
+                last["net"] = time.time()
+                check_network_alerts(p)
 
             ds = p["telegram"]["daily_status"]
             if ds != "off" and hhmm == ds and last.get("daily") != today:

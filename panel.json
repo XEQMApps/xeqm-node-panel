@@ -1,7 +1,7 @@
 {
   "_about": "XEQM Node Panel program globals. Part of the code, the same on every server. Restart the panel after a change.",
 
-  "version": "v1.0.0_Beta.1",
+  "version": "v1.0.1_Beta.1",
   "app_name": "XEQM Node Panel",
   "built_by": "PeerLabX",
   "source_url": "https://github.com/XEQMApps/xeqm-node-panel",
@@ -11,7 +11,7 @@
   "tip": {
     "_note": "Server > Tip the developer pays developer_address. test: true shows a 'test address' warning.",
     "test": false,
-    "amounts": [50, 100, 250, 500]
+    "amounts": [1000, 2500, 5000, 10000, 15000, 20000, 50000]
   },
 
   "defaults": {
@@ -21,7 +21,7 @@
   },
 
   "seed_nodes": {
-    "_note": "XEQM mainnet seed nodes. ip is the address built into xeqm-core (src/network_config/mainnet.h); host is its DNS name. priority: true adds it to every node with --add-priority-node, so the node keeps reconnecting to it. Server > Nodes shows their status.",
+    "_note": "XEQM mainnet seed nodes. ip is the address built into xeqm-core (src/network_config/mainnet.h); host is its DNS name. priority: true adds it to every node with --add-priority-node, so the node keeps reconnecting to it. Server > Seed Nodes shows their status.",
     "port": 9230,
     "list": [
       {"name": "seed-1", "host": "seed-1.xeqmlabs.com", "ip": "147.93.0.247", "priority": true},

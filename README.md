@@ -34,13 +34,17 @@ Then open the panel and:
 
 ## Backups
 
-A node's identity is two small files, `key_ed25519` and `key_bls`. **Export backup** checks every node's keys and downloads them as one `.tar.gz` file. **Import backup** (in Set up) uploads that file on this server or a new one; then **Restore all** puts each node back in its own slot, and **Start restored nodes** starts them. The server also keeps dated copies: one every day and one before every purge. A key backup holds only those two files per node and never any blockchain.
+A node's identity is two small files, `key_ed25519` and `key_bls`. **Export backup** checks every node's keys and downloads them as one `.tar.gz` file. **Import backup** (in Set up) uploads that file on this server or a new one; then **Restore all** puts each node back in its own slot, and **Start restored nodes** starts them. The server also keeps dated copies: one every week (Sunday 03:00 by default; Server > Settings > Key backups) and one before every purge. A key backup holds only those two files per node and never any blockchain.
 
 ## Blockchain: one copy, in master
 
 **Master** is a parked node that is not a service node. It is the only one that syncs from the network; sn01–sn12 copy master's chain when they are created (or with **Control > Sync with master**), so they never sync from zero and never pin the CPU together. For a migration there is one chain to move: **Server > Export backup > Export blockchain** packs master's chain into a file, and **Set up > Import backup > Upload XEQM master backup** puts it into master on the new server.
 
 **Session Router:** on by default. Each running node gets a Session Router relay (XEQM's private onion-routing network) in its own container, on UDP port 1190 + slot (1191–1202). The switch at the top of the panel turns it off; nodes keep running and earning either way, because XEQM does not require it yet. The header shows how many nodes are connected to their relay.
+
+**Reports and alerts:** **Status > Reports** has two kinds of Telegram messages, each with its own schedule. **Node results:** your Node ID and each node 01–12 with its allowed downtime in blocks (2880 = the full 48 hours), or FREE, AWAITING, DOWN or NOT REGISTERED. **Alerts:** sent only when something is wrong, such as a node decommissioned or deregistered, a node restarted by the health check, or a failed backup. Preview buttons show either one on the page without sending it; Send buttons send it now. The panel asks the network itself through master or a synced node on this server; no explorer or website is used. Every Telegram schedule is off after a new install: turn on the ones you want there. Server > Settings > Telegram only holds the Chat ID and Bot token.
+
+**Scrape:** **Status > Scrape** reads each node's allowed downtime from the public XEQM explorer, as a second opinion next to Reports. It can include nodes on your other servers. The explorer is often down, so Scrape never raises alerts, and its Telegram schedule (every 15 minutes to every 12 hours) is off until you turn it on. When the explorer is down the message is just "Explorer down".
 
 **Update:** **Server > Updates** checks GitHub for a newer panel and installs it with one click (it runs `git pull` and `init.sh` for you; the panel restarts and the page reloads). The node image is updated there too. By hand: `cd /root/xeqm-node-panel && git pull && ./init.sh`. Neither touches node keys or data.
 
@@ -54,7 +58,7 @@ A node's identity is two small files, `key_ed25519` and `key_bls`. **Export back
 |---|---|
 | `/root/xeqm-node-panel/xeqm.cfg` | The only config file (mode 600) |
 | `/root/xeqm-node-panel/nodes/snNN/data/` | Node data. `key_ed25519` and `key_bls` are the node's identity |
-| `/root/xeqm-node-panel/backups/keys/` | Dated key backups: daily, before a purge, exported and imported |
+| `/root/xeqm-node-panel/backups/keys/` | Dated key backups: weekly, before a purge, exported and imported |
 | `/root/xeqm-node-panel/logs/` | Panel and action logs, saved node logs |
 
 Node *n* (`snNN`) uses P2P port `9100+10n`, admin RPC `9101+10n` (local only) and quorumnet `9102+10n`.

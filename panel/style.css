@@ -172,3 +172,8 @@ a.home{color:inherit;text-decoration:none;display:flex;align-items:center}a.home
 .alertbtn.bad{border-color:var(--bad);color:var(--bad)}.alertbtn.bad .count{background:var(--bad)}
 .alertbtn.warn{border-color:var(--warn);color:var(--warn)}.alertbtn.warn .count{background:var(--warn)}
 .boxhead{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 16px}.boxhead .pill{font-size:13.5px}
+.nowrap{white-space:nowrap}
+#toolPane .paneh{margin:26px 0 4px}#toolPane #paneBody{margin-top:14px;display:flex;flex-direction:column;gap:20px}
+.tile[aria-pressed=true]{border-color:var(--accent)}
+.bwbox.bk{display:flex;flex-direction:column;gap:12px}.bwbox.bk h3{margin:0}.bwbox.bk h4{margin:8px 0 0;font-size:15px}.bwbox.bk > p,.bwbox.bk #chainBox > p{margin:0}#chainBox{display:flex;flex-direction:column;gap:12px}
+.bwbox.bk + .bwbox.bk{margin-top:22px}

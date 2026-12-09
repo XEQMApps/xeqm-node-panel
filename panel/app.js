@@ -124,25 +124,21 @@ const T = [
   {tab: "Last 100 logs", h: "Last 100 log lines", p: "Opens the most recent 100 log lines.", action: "logs100", rule: "exists", all: "Show all logs"},
   {tab: "Last 200 logs", h: "Last 200 log lines", p: "Opens the most recent 200 log lines.", action: "logs200", rule: "exists", all: "Show all logs"},
   {tab: "Settings", h: "Settings", p: "The config file for this server, /root/xeqm-node-panel/xeqm.cfg.", page: "settings"},
-  {tab: "Updates", h: "Updates", p: "Get the newest panel from GitHub, and update the node image your nodes run.", page: "updates"},
-  {tab: "Seed Nodes", h: "Seed nodes", p: "The XEQM seed nodes new nodes find the network through: whether each one answers, and which of your nodes are connected to it.", page: "seeds"},
   {tab: "SSL certificate", h: "SSL certificate", p: "The certificate that secures this panel's HTTPS address. Swap the self-signed one for a free, trusted Let's Encrypt certificate: no domain name needed.", page: "ssl"},
-  {tab: "Export backup", h: "Export backup", p: "Download your nodes' keys, and a synced blockchain, to your computer. Without the keys a node cannot be moved or brought back.", page: "backup"},
-  {tab: "Tools", h: "Tools", p: "Check the server.", list: [
-    ["images", "Images", "List the Docker images", {}],
+  {tab: "Export backup", h: "Export backup", p: "Save your nodes' keys and the blockchain. Bring them back with Set up > Import backup.", page: "backup"},
+  {tab: "Tools", h: "Tools", p: "Updates, seed nodes, Docker images, and quick checks of the server.", page: "tools", list: [
     ["containers", "Containers", "List all containers", {}],
     ["stats", "Container stats", "CPU and memory per container", {}],
-    ["resources", "Server resources", "CPU, memory, disk and busy processes", {}]]},
-  {tab: "Tip the developer", h: "Tip the developer", p: "The panel is free. If it saves you time, a tip helps keep it maintained. Entirely optional.", page: "tip"},
-  {tab: "Help", h: "Help and about", p: "Where things are, and what this server needs.", list: [
+    ["resources", "Server resources", "CPU, memory, disk and busy processes", {}],
     ["help", "Help", "Folders, files and commands", {}],
     ["", "About", "Recommended server for 12 nodes", {about: 1}]]},
+  {tab: "Tip the developer", h: "Tip the developer", p: "The panel is free. If it saves you time, a tip helps keep it maintained. Entirely optional.", page: "tip"},
 ];
 const GROUPS = [["Set up", ["Set up", "New node", "Public keys", "200k solo registration", "100k pool registration", "Keys list", "Import backup"]],
   ["Control", ["Start", "Restart", "Stop", "Sync with master", "Remove", "Purge data"]],
   ["Logs", ["Stream logs", "Last 100 logs", "Last 200 logs"]],
   ["Status", ["General status", "Chain height", "Registration status", "Reports", "Scrape", "Server"]],
-  ["Server", ["Settings", "Updates", "Seed Nodes", "SSL certificate", "Export backup", "Tools", "Help", "Tip the developer"]]]
+  ["Server", ["Settings", "SSL certificate", "Export backup", "Tools", "Tip the developer"]]]
   .map(g => ({name: g[0], ids: g[1].map(n => T.findIndex(t => t.tab === n))}));
 const last = GROUPS.map(g => g.ids[0]), groupOf = i => GROUPS.findIndex(g => g.ids.includes(i));
 
@@ -261,8 +257,7 @@ function render(force) {
   if (t.page === "backup") loadBackups();
   if (t.page === "tip") tipPage();
   if (t.page === "ssl") loadSSL();
-  if (t.page === "updates") loadUpdates();
-  if (t.page === "seeds") loadSeeds();
+  if (t.page === "tools") loadTools();
   if (t.page === "reports") loadReports();
   if (t.page === "scrape") loadScrape();
   if (t.page === "import" && S) importPage();
@@ -293,7 +288,7 @@ function masterLog() {
 function setupPage() {
   const r = S.ready, chip = (ok, label, fix) => `<span class="pill ${ok ? "good" : "warn"}">${ok ? "✓" : "!"} ${label}</span>${ok || !fix ? "" : ` <button class="btn" data-goto="${fix}">Fix</button>`}`;
   const n = S.slots.filter(used).length;
-  return `<div class="ready">${chip(r.docker, "Docker")}${chip(r.image, "Node image", "Tools")}${chip(r.name, "Node ID", "Settings")}${chip(r.wallet, "Wallet address", "Settings")}${chip(r.ip, "Public IP", "Settings")}${chip(r.telegram, "Telegram", "Settings")}</div>
+  return `<div class="ready">${chip(r.docker, "Docker")}${chip(r.image, "Node image", "Tools:updates")}${chip(r.name, "Node ID", "Settings")}${chip(r.wallet, "Wallet address", "Settings")}${chip(r.ip, "Public IP", "Settings")}${chip(r.telegram, "Telegram", "Settings")}</div>
     ${parkedPanel()}
     <p class="muted">${n} of 12 slots in use. Pick an empty slot to add a node: <b>New node</b> makes new keys, <b>Import backup</b> brings nodes back from a backup file.</p>
     <div class="tiles">${SLOTS.map(i => { const x = slot(i);
@@ -361,7 +356,7 @@ function watch(id, title, live) {
         if (end) out.scrollTop = out.scrollHeight;
       }
       job.next = r.next;
-      if (r.done) { job.done = true; state(r.ok ? "good" : "bad", r.ok ? "Done" : "Failed"); btns([...COPY, ["Close", "go", shut]]); refresh(); if (T[cur].page === "backup" && $("bkTable")) loadBackups(); if (T[cur].page === "ssl" && $("sslBox")) loadSSL(); if (T[cur].page === "updates" && $("updBox")) loadUpdates(); return; }
+      if (r.done) { job.done = true; state(r.ok ? "good" : "bad", r.ok ? "Done" : "Failed"); btns([...COPY, ["Close", "go", shut]]); refresh(); if (T[cur].page === "backup" && $("bkTable")) loadBackups(); if (T[cur].page === "ssl" && $("sslBox")) loadSSL(); if (paneOpen("updates") && $("updBox")) loadUpdates(); if (paneOpen("images") && $("imgRe")) loadImages(); return; }
     } catch (e) { state("warn", "Lost"); out.textContent += `\n${e.message}\n`; return; }
     poll = setTimeout(tick, 700);
   };
@@ -635,13 +630,13 @@ async function loadScrape() {
     <form class="bwbox" id="scrForm"><h3>Scrape settings</h3><div class="fields">${SCRAPE_FORM.map(([k, label, help]) =>
       `<div class="fld"><label for="s-${k}">${label}</label><input type="text" id="s-${k}" data-key="${k}" value="${esc(c.scrape[k])}" autocomplete="off" spellcheck="false"><span class="small">${help}</span></div>`).join("")}</div>
     <div class="row"><button class="btn go">Save</button></div><p class="bwmsg" role="status"></p></form>
-    <form class="bwbox" id="schForm"><h3 class="boxhead">Schedule${scrapeState(c)}</h3><p class="small muted">Sends the scrape to Telegram at fixed clock times, like cron. If the explorer is down, the message is just "Explorer down".</p>
-      <div class="fields"><div class="fld"><label for="s-scrape_minutes">Send</label><select id="s-scrape_minutes">${SCRAPE_EVERY.map(([v, l]) => `<option value="${v}" ${v === c.scrape.scrape_minutes ? "selected" : ""}>${l}</option>`).join("")}</select><span class="small">Every hour = :00, every 30 min = :00 and :30</span></div></div>
-      <div class="row"><button class="btn go">Save</button></div><p class="bwmsg" role="status"></p></form>
     <div class="bwbox"><h3>Other nodes</h3><p class="small muted">Nodes on your other servers to include in the scrape. They are listed from 13, after this server's 01-12.</p>
       ${keys.length ? `<div class="scrollx"><table class="spec"><thead><tr><th>#</th><th>Public key</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : `<p class="muted">No other nodes yet.</p>`}
       <form id="addNode" class="fields" autocomplete="off"><div class="fld"><label for="s-add">Add a node</label><input type="text" id="s-add" placeholder="64-character public key" spellcheck="false"><span class="small">Paste one or more public keys, separated by spaces</span></div></form>
-      <div class="row"><button class="btn go" type="submit" form="addNode">Add</button></div><p class="bwmsg" id="addMsg" role="status"></p></div></div>`;
+      <div class="row"><button class="btn go" type="submit" form="addNode">Add</button></div><p class="bwmsg" id="addMsg" role="status"></p></div>
+    <form class="bwbox" id="schForm"><h3 class="boxhead">Schedule${scrapeState(c)}</h3><p class="small muted">Sends the scrape to Telegram at fixed clock times, like cron. If the explorer is down, the message is just "Explorer down".</p>
+      <div class="fields"><div class="fld"><label for="s-scrape_minutes">Send</label><select id="s-scrape_minutes">${SCRAPE_EVERY.map(([v, l]) => `<option value="${v}" ${v === c.scrape.scrape_minutes ? "selected" : ""}>${l}</option>`).join("")}</select><span class="small">Every hour = :00, every 30 min = :00 and :30</span></div></div>
+      <div class="row"><button class="btn go">Save</button></div><p class="bwmsg" role="status"></p></form></div>`;
   $("schForm").onsubmit = async e => { e.preventDefault(); const f = $("schForm"), msg = f.querySelector(".bwmsg"), v = $("s-scrape_minutes").value;
     try { await api("/api/config", {scrape: {scrape_minutes: v}}); c.scrape.scrape_minutes = v; f.querySelector("h3 .pill").outerHTML = scrapeState(c); msg.className = "bwmsg ok"; msg.textContent = "Saved."; }
     catch (err) { msg.className = "bwmsg bad"; msg.textContent = err.message; } };
@@ -711,10 +706,10 @@ async function download(url) {
   return name;
 }
 async function loadBackups() {
-  $("pg").innerHTML = `<div class="tiles"><button class="tile" id="bkExport"><b>Export keys</b><span>Checks every node's keys, then downloads them to this computer as one small file</span></button><button class="tile" id="bkKeys"><b>Key backup on this server</b><span>Saves a checked copy here only. One is also made every week and before a purge</span></button></div>
-    <p class="small muted">The file holds each node's key_ed25519 and key_bls, which is the node's identity. Keep it private and somewhere safe. Bring it back with Set up &gt; Import backup, on this server or a new one.</p>
-    <h3 class="sec-title">Key backups on this server</h3><div id="bkTable" class="muted">Loading…</div>
-    <h3 class="sec-title">Blockchain</h3><p class="small muted">Download a synced blockchain so a new server does not sync from zero. Bring it back with Set up &gt; Import backup.</p><div id="chainBox" class="muted">Loading…</div>`;
+  $("pg").innerHTML = `<section class="bwbox bk"><h3>Node keys</h3><p class="small muted">Each node's identity. Without them a node cannot be moved or brought back. Keep a copy off this server, private.</p>
+      <div class="tiles"><button class="tile" id="bkExport"><b>Download keys</b><span>All nodes, in one small file</span></button><button class="tile" id="bkKeys"><b>Back up on this server</b><span>Also done every week and before a purge</span></button></div>
+      <h4>Saved on this server</h4><div id="bkTable" class="muted">Loading…</div></section>
+    <section class="bwbox bk"><h3>Blockchain</h3><p class="small muted">A synced copy, so a new server does not sync from zero.</p><div id="chainBox" class="muted">Loading…</div></section>`;
   chainSection();
   $("bkExport").onclick = async () => { try { toast("Preparing the file…"); const n = await download("/api/export"); toast(`Downloaded ${n}`); loadBackups(); } catch (e) { info("Export backup", e.message); } };
   $("bkKeys").onclick = () => runAction("Key backup", {action: "key_backup"}).catch(e => info("Key backup", e.message));
@@ -789,9 +784,9 @@ async function chainSection() {
   if (!$("chainBox")) return;
   el.className = "";
   el.innerHTML = `<div class="tiles"><button class="tile" id="chExport"><b>Export blockchain</b><span id="chStats">${esc(chainStats())}</span></button></div>
-    <p class="small muted">Packs master's blockchain into a file on this server, to download. Master is stopped for a few minutes while it is read, then started again. Master holds the one blockchain: export it here, upload it into master on a new server, and every node copies it from master. Only the newest export is kept. Free disk on this server: ${gib(r.free)}.</p>
-    ${r.chains.length ? `<div class="scrollx"><table class="keys"><thead><tr><th>Blockchain file</th><th>Size</th><th></th></tr></thead><tbody>${r.chains.map(c => `<tr><td>${esc(chainLabel(c))}</td><td>${gib(c.size)}</td><td class="nowrap"><a class="btn" href="/api/chain/file?name=${encodeURIComponent(c.name)}" download>Download</a> <button class="btn bad" data-chdel="${esc(c.name)}">Delete</button></td></tr>`).join("")}</tbody></table></div>
-      <p class="small muted">The download runs in your browser's download list and can be resumed there if it stops.</p>` : `<p class="muted">No blockchain files on this server.</p>`}`;
+    <h4>Saved on this server</h4>
+    ${r.chains.length ? `<div class="scrollx"><table class="keys"><thead><tr><th>File</th><th>Size</th><th></th></tr></thead><tbody>${r.chains.map(c => `<tr><td>${esc(chainLabel(c))}</td><td>${gib(c.size)}</td><td class="nowrap"><a class="btn" href="/api/chain/file?name=${encodeURIComponent(c.name)}" download>Download</a> <button class="btn bad" data-chdel="${esc(c.name)}">Delete</button></td></tr>`).join("")}</tbody></table></div>` : `<p class="muted">None yet.</p>`}
+    <p class="small muted">Master pauses for a few minutes while it is packed. Only the newest export is kept. Free disk: ${gib(r.free)}.</p>`;
   $("chExport").onclick = () => {
     const k = S.keeper;
     if (!(k && k.size)) return info("Export blockchain", "Master has no blockchain yet. Start it in Set up > Master and let it sync first.");
@@ -901,13 +896,13 @@ const sinceCheck = t => { if (!t) return "never"; const s = Date.now() / 1000 - 
   return s < 90 ? "just now" : s < 5400 ? `${Math.round(s / 60)} minutes ago` : s < 129600 ? `${Math.round(s / 3600)} hours ago` : `${Math.round(s / 86400)} days ago`; };
 async function loadUpdates(fetch) {
   let r; try { [r, CFG] = await Promise.all([api("/api/updates" + (fetch ? "?fetch=1" : "")), api("/api/config")]); }
-  catch (e) { if ($("pg")) $("pg").innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
-  if (T[cur].page !== "updates" || !$("pg")) return;
+  catch (e) { if ($("paneBody")) $("paneBody").innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
+  if (!paneOpen("updates")) return;
   const P = S.panel, c = r.commit || {}, kv = rows => `<dl class="kv">${rows.map(([n, v]) => `<dt>${esc(n)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>`;
   const pill = !r.git || r.problem ? `<span class="pill warn">Cannot update</span>` : r.update_running ? `<span class="pill warn">Updating…</span>`
     : r.behind ? `<span class="pill warn">${r.behind} update${r.behind > 1 ? "s" : ""} available</span>` : r.restart_needed ? `<span class="pill warn">Restart needed</span>` : `<span class="pill good">Up to date</span>`;
   const can = r.git && !r.problem && !r.update_running && !r.changed.length && (r.behind || r.restart_needed);
-  $("pg").innerHTML = `<div class="bwbox about" id="aboutBox"><h3>About</h3>
+  $("paneBody").innerHTML = `<div class="bwbox about" id="aboutBox"><h3>About</h3>
       ${kv([["App", P.app_name], ["Built by", P.built_by], ["Version", P.version], ...(r.git && c.hash ? [["Commit", `${c.hash} · ${(c.date || "").slice(0, 10)}`]] : [])])}
       <p class="small"><b>Contact the developer</b> on <a href="https://getsession.org" target="_blank" rel="noopener noreferrer">Session</a>, the private messenger. Add this Session ID:</p>
       <p class="tipline" id="devSession">${esc(P.developer_session_id)}</p>
@@ -947,9 +942,50 @@ function waitForRestart(old) {
 /* ---------------------------------------------------------------- seed nodes */
 /* The seed list is in panel.json. Each seed: DNS address now, the address built into the node software, whether
    port 9230 answers on each, and which of this server's nodes (and master) are connected to it. */
+/* Server > Images: every Docker image, why it is kept, and safe removal of the unused ones. */
+/* Server > Tools: tiles for quick checks (they open in the window) and for tools that open below the tiles. */
+const PANES = {
+  updates: ["Updates", "Get the newest panel from GitHub, and update the node image your nodes run.", () => loadUpdates()],
+  seeds: ["Seed nodes", "The XEQM seed nodes new nodes find the network through: whether each one answers, and which of your nodes are connected to it.", () => loadSeeds()],
+  images: ["Docker images", "Every Docker image on this server and why it is kept. Old node images pile up after each upgrade; remove the ones nothing uses. Images in use, the node image in Settings and the Session Router base are protected.", () => loadImages()]};
+const PANE_TILES = [["updates", "Updates", "Panel version, updates and the node image"], ["seeds", "Seed nodes", "Whether the XEQM seed nodes answer"], ["images", "Docker images", "See every image and remove old ones"]];
+let toolPane = "";
+const paneOpen = k => T[cur].page === "tools" && toolPane === k && !!$("paneBody");
+function openPane(k) {
+  toolPane = k; const [h, p, load] = PANES[k];
+  document.querySelectorAll("[data-pane]").forEach(b => b.setAttribute("aria-pressed", b.dataset.pane === k));
+  $("toolPane").innerHTML = `<h3 class="paneh">${h}</h3><p class="small muted">${p}</p><div id="paneBody"><p class="muted">Loading…</p></div>`;
+  load();
+}
+function loadTools() {
+  $("pg").innerHTML = `<div class="tiles">${PANE_TILES.map(([k, b, t]) => `<button class="tile" data-pane="${k}" aria-pressed="false"><b>${b}</b><span>${t}</span></button>`).join("")}${T[cur].list.map((x, k) => `<button class="tile" data-card="${k}"><b>${x[1]}</b><span>${x[2]}</span></button>`).join("")}</div><div id="toolPane"></div>`;
+  document.querySelectorAll("[data-pane]").forEach(b => b.onclick = () => openPane(b.dataset.pane));
+  if (toolPane) openPane(toolPane);
+}
+async function loadImages() {
+  let r; try { r = await api("/api/images"); } catch (e) { if ($("paneBody")) $("paneBody").innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
+  if (!paneOpen("images")) return;
+  const name = x => x.tags.length ? x.tags.map(t => `<span class="cmd">${esc(t)}</span>`).join("<br>") : `<span class="muted">no name (left over from an update)</span>`;
+  const rows = r.images.map((x, i) => `<tr><td>${x.removable ? `<input type="checkbox" data-img="${i}" aria-label="Select image">` : ""}</td>
+      <td>${name(x)}<br><span class="small muted">${esc(x.id.replace("sha256:", "").slice(0, 12))} · ${esc(x.created)}</span></td>
+      <td class="nowrap">${bytes(x.size || 0)}</td>
+      <td>${x.removable ? `<span class="pill idle">Not used</span>` : x.keep.map(k => `<span class="pill good">${esc(k)}</span>`).join(" ")}</td></tr>`).join("");
+  const unused = r.images.filter(x => x.removable);
+  $("paneBody").innerHTML = `<div class="scrollx"><table class="spec"><thead><tr><th></th><th>Image</th><th>Size</th><th>Status</th></tr></thead><tbody>${rows || `<tr><td colspan="4" class="muted">No images.</td></tr>`}</tbody></table></div>
+    <p class="small muted">Protected images have no checkbox: any image a container uses (running or stopped), the node image in Settings (${esc(r.settings_image)}), and ${esc(r.relay_base)}, which the Session Router relays run on. Removing an image never touches containers, node data or keys. ${unused.length ? `${unused.length} unused, ${bytes(r.unused_size)} in all.` : "Nothing to remove."}</p>
+    <div class="row"><button class="btn" id="imgAll" ${unused.length ? "" : "disabled"}>Select all unused</button><button class="btn bad" id="imgRm" disabled>Remove selected</button><button class="btn" id="imgRe">Check again</button></div>`;
+  const boxes = () => [...document.querySelectorAll("[data-img]")], picked = () => boxes().filter(b => b.checked).map(b => r.images[+b.dataset.img]);
+  const sync = () => { const n = picked().length; $("imgRm").disabled = !n; $("imgRm").textContent = n ? `Remove selected (${n})` : "Remove selected"; };
+  boxes().forEach(b => b.onchange = sync);
+  $("imgAll").onclick = () => { const all = boxes().every(b => b.checked); boxes().forEach(b => b.checked = !all); sync(); };
+  $("imgRe").onclick = loadImages;
+  $("imgRm").onclick = () => { const list = picked(), size = list.reduce((a, x) => a + (x.size || 0), 0);
+    ask({title: "Remove images", danger: true, text: `Removes ${list.length} image${list.length > 1 ? "s" : ""} (${bytes(size)}): ${list.map(x => x.tags[0] || x.id.replace("sha256:", "").slice(0, 12)).join(", ")}. Each one is checked again just before, and kept if anything started using it. Containers, node data and keys are not touched.`,
+      run: () => runAction("Remove images", {action: "remove_images", params: {ids: list.map(x => x.id)}})}); };
+}
 async function loadSeeds() {
-  let r; try { r = await api("/api/seeds"); } catch (e) { if ($("pg")) $("pg").innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
-  if (T[cur].page !== "seeds" || !$("pg")) return;
+  let r; try { r = await api("/api/seeds"); } catch (e) { if ($("paneBody")) $("paneBody").innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
+  if (!paneOpen("seeds")) return;
   const port = p => p.open ? `<span class="pill good">open · ${p.ms} ms</span>` : `<span class="pill bad">${esc(p.error || "closed")}</span>`;
   const rows = r.seeds.map(x => {
     const up = Object.values(x.ports).some(p => p.open), con = x.connected.length;
@@ -960,7 +996,7 @@ async function loadSeeds() {
       <td>${x.dns_matches ? `<span class="small muted">same as DNS</span>` : addr(x.builtin_ip)}</td>
       <td>${con ? [...new Set(x.connected.map(c => c.node))].map(esc).join(", ") : `<span class="muted">none</span>`}${x.height ? `<br><span class="small muted">height ${num(x.height)}</span>` : ""}</td></tr>`; }).join("");
   const moved = r.seeds.filter(x => x.dns.length && !x.dns_matches).map(x => x.name);
-  $("pg").innerHTML = `<div class="scrollx"><table class="spec seeds"><thead><tr><th>Seed</th><th>Status</th><th>DNS address now</th><th>Built into the node</th><th>Our nodes connected</th></tr></thead><tbody>${rows}</tbody></table></div>
+  $("paneBody").innerHTML = `<div class="scrollx"><table class="spec seeds"><thead><tr><th>Seed</th><th>Status</th><th>DNS address now</th><th>Built into the node</th><th>Our nodes connected</th></tr></thead><tbody>${rows}</tbody></table></div>
     ${moved.length ? `<p class="gate seednote">${esc(moved.join(", "))}: the DNS name points somewhere other than the address built into the node software. Nodes try the built-in address; the DNS address is used only where a node is given the name (priority seeds).</p>` : ""}
     <p class="small muted">Port ${r.port} tested from this server just now. "Connected" uses ${r.checked_from.length ? esc(r.checked_from.join(", ")) : "no running node: start master or a node to see connections"}${r.unanswered.length ? ` (${esc(r.unanswered.join(", "))} did not answer)` : ""}. An open port only means something is listening; a seed can still refuse the node handshake. The list is in panel.json.</p>
     <div class="row"><button class="btn" id="seedCheck">Check again</button></div>`;
@@ -1014,7 +1050,7 @@ document.addEventListener("click", e => {
       run: (v, c) => runAction("Start restored nodes", {action: "create", slot: "all", params: {restored: true, chain: v.chain || "none"}, confirm: c})});
   }
   else if (b.dataset.parked) { parkedAction(b.dataset.parked); }
-  else if (b.dataset.goto) { cur = T.findIndex(t => t.tab === b.dataset.goto); render(true); }
+  else if (b.dataset.goto) { const [tab, pane] = b.dataset.goto.split(":"); if (pane) toolPane = pane; cur = T.findIndex(t => t.tab === tab); render(true); }
   else if (b.dataset.view) { view = b.dataset.view; loadSettings(); }
   else if (b.dataset.slot) {
     const n = +b.dataset.slot, x = slot(n);

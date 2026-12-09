@@ -1936,6 +1936,11 @@ def act_disable_password(job):
 
 def server_action(action, params, confirm):
     p = load_cfg()
+    if action == "remove_images":
+        ids = [x for x in params.get("ids", []) if isinstance(x, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", x)]
+        if not ids:
+            raise UserError("Choose at least one image.")
+        return start_job("remove images", True, act_remove_images, p, ids)
     if action == "images":
         return start_job("images", False, lambda j: j.cmd(["docker", "images"]) == 0)
     if action == "containers":
@@ -2089,6 +2094,78 @@ def container_image_ids():
             except ValueError:
                 finished_at[nm] = None
     return out
+
+
+# --------------------------------------------------------------------------- image manager (Server > Images)
+# Lists every Docker image with why it is kept. An image is protected, and cannot be removed here, if any container
+# uses it (running or stopped: nodes, master, relays, anything else), if it is the node image in Settings (it may be
+# downloaded for an upgrade that has not run yet), or if it is the Session Router relays' base image.
+
+def images_overview():
+    p = load_cfg()
+    rc, out = run(["docker", "images", "--no-trunc", "--format", "{{.ID}}|{{.Repository}}|{{.Tag}}|{{.CreatedSince}}"], timeout=30)
+    if rc != 0:
+        raise UserError("Docker did not answer: " + out.strip()[:200])
+    imgs = {}
+    for line in out.splitlines():
+        iid, repo, tag, created = (line.split("|") + ["", "", "", ""])[:4]
+        x = imgs.setdefault(iid, {"id": iid, "tags": [], "created": created})
+        if repo != "<none>":
+            x["tags"].append(f"{repo}:{tag}" if tag != "<none>" else repo)
+    if imgs:
+        rc, out = run(["docker", "image", "inspect", "--format", "{{.Id}}|{{.Size}}|{{.Created}}"] + list(imgs), timeout=30)
+        for line in out.splitlines():
+            iid, size, made = (line.split("|") + ["", "", ""])[:3]
+            if iid in imgs:
+                imgs[iid].update(size=int(size or 0), made=made[:19])
+    users = {}
+    rc, ids = run(["docker", "ps", "-aq"], timeout=20)
+    if rc == 0 and ids.split():
+        rc, out = run(["docker", "inspect", "--format", "{{.Name}}|{{.Image}}|{{.State.Status}}"] + ids.split(), timeout=30)
+        for line in out.splitlines():
+            nm, iid, state = (line.split("|") + ["", "", ""])[:3]
+            users.setdefault(iid, []).append({"name": nm.lstrip("/"), "state": state})
+    settings_id = image_id(p["server"]["image"])
+    rc, out = run(["docker", "image", "inspect", "--format", "{{.Id}}", SR_BASE], timeout=20)
+    relay_id = out.strip() if rc == 0 else ""
+    for iid, x in imgs.items():
+        why = []
+        if users.get(iid):
+            why.append("in use by " + ", ".join(sorted(u["name"] for u in users[iid])))
+        if iid == settings_id:
+            why.append("node image in Settings")
+        if iid == relay_id:
+            why.append("Session Router relay base")
+        x.update(used_by=users.get(iid, []), keep=why, removable=not why)
+    out = sorted(imgs.values(), key=lambda x: (x["removable"], x.get("made", "")), reverse=False)
+    return {"images": out, "settings_image": p["server"]["image"], "relay_base": SR_BASE,
+            "unused_size": sum(x.get("size", 0) for x in out if x["removable"])}
+
+
+def act_remove_images(job, p, ids):
+    """Removes the chosen images, checking again right before that each one is still unused and unprotected."""
+    now = {x["id"]: x for x in images_overview()["images"]}
+    freed, failed = 0, 0
+    for iid in ids:
+        x = now.get(iid)
+        label = ", ".join(x["tags"]) if x and x["tags"] else iid.replace("sha256:", "")[:12] + " (no name)"
+        if not x:
+            job.say(f"{label}: already gone.")
+            continue
+        if not x["removable"]:
+            job.say(f"{label}: kept ({'; '.join(x['keep'])}).")
+            continue
+        for t in x["tags"][1:]:                               # an image with several names: drop the extra names first
+            run(["docker", "rmi", t], timeout=120)
+        if job.cmd(["docker", "rmi", x["tags"][0] if x["tags"] else iid], timeout=300) == 0:
+            freed += x.get("size", 0)
+            job.say(f"Removed {label}.")
+        else:
+            failed += 1
+    image_cache["t"] = 0
+    job.say(f"Freed about {freed / 1024 ** 3:.2f} GiB." if freed else "Nothing was removed.")
+    log_line("actions.log", f"removed images, freed {freed} bytes")
+    return failed == 0
 
 
 def stopped_for(n):
@@ -3446,6 +3523,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.send_json(server_overview())
             elif u.path == "/api/ssl":
                 self.send_json(ssl_status())
+            elif u.path == "/api/images":
+                self.send_json(images_overview())
             elif u.path == "/api/seeds":
                 self.send_json(seed_status())
             elif u.path == "/api/updates":

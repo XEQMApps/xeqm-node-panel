@@ -943,6 +943,35 @@ function waitForRestart(old) {
 /* The seed list is in panel.json. Each seed: DNS address now, the address built into the node software, whether
    port 9230 answers on each, and which of this server's nodes (and master) are connected to it. */
 /* Server > Images: every Docker image, why it is kept, and safe removal of the unused ones. */
+/* Tools > Rewards: a calculator fed by the explorer's front page (SN Rewards (24h) and Active Service Nodes). The
+   figures can be edited, so it still works when the explorer is down. */
+async function rewardsPage() {
+  let r; try { r = await api("/api/rewards"); } catch (e) { r = {ok: false, error: e.message}; }
+  if (!paneOpen("rewards")) return;
+  const mine = S.slots.filter(x => x.pubkey).length || 12, fix = (v, d = 2) => v == null || !isFinite(v) ? "" : (+v).toLocaleString(undefined, {minimumFractionDigits: d, maximumFractionDigits: d});
+  const src = r.ok ? `From ${esc(r.explorer.replace(/^https?:\/\//, ""))}: block ${num(r.height || 0)}, ${fix(r.per_block)} XEQM per block to service nodes, ${num(r.active)} active nodes. Checked ${new Date(r.t * 1000).toLocaleTimeString()}.`
+    : `${esc(r.error || "Explorer down")}. Type the figures in yourself to use the calculator.`;
+  const fld = (id, label, v, help) => `<div class="fld"><label for="${id}">${label}</label><input type="text" id="${id}" value="${esc(v)}" inputmode="decimal" autocomplete="off"><span class="small">${help}</span></div>`;
+  $("paneBody").innerHTML = `<div class="bwbox"><h3 class="boxhead">Calculator<span class="pill ${r.ok ? "good" : "warn"}">${r.ok ? "Live figures" : "Explorer down"}</span></h3>
+    <p class="small muted">${src}</p>
+    <div class="fields">${fld("rwNodes", "Your nodes", mine, "Nodes you run (this server has " + S.slots.filter(x => x.pubkey).length + " with keys)")}
+      ${fld("rwActive", "Active nodes on the network", r.ok ? r.active : "", "From the explorer")}
+      ${fld("rwDay", "SN rewards per day (XEQM)", r.ok ? r.per_day : "", "All service nodes together, last 24 hours")}
+      ${fld("rwPrice", "XEQM price (optional)", "", "In your currency, to see the value")}</div>
+    <div id="rwOut"></div>
+    <p class="small muted">An estimate: it assumes the same rewards and number of active nodes from now on, and a full share per node (a shared pool node pays its operator fee first). Payouts arrive in weekly batches; the amount earned is the same.</p></div>`;
+  const stake = r.ok && r.stake ? r.stake : 200000;
+  const calc = () => {
+    const n = parseFloat($("rwNodes").value) || 0, act = parseFloat($("rwActive").value), day = parseFloat($("rwDay").value), price = parseFloat($("rwPrice").value);
+    if (!(act > 0 && day > 0)) { $("rwOut").innerHTML = `<p class="muted">Enter the active nodes and the daily rewards.</p>`; return; }
+    const per = day / act, rows = [["Day", 1], ["Week", 7], ["Month (30 days)", 30], ["Year (365 days)", 365]];
+    $("rwOut").innerHTML = `<div class="scrollx"><table class="spec"><thead><tr><th></th><th>Per node</th><th>Your ${num(n)} node${n === 1 ? "" : "s"}</th>${price > 0 ? "<th>Value</th>" : ""}</tr></thead><tbody>
+      ${rows.map(([l, d]) => `<tr><th>${l}</th><td>${fix(per * d)} XEQM</td><td><b>${fix(per * d * n)} XEQM</b></td>${price > 0 ? `<td>${fix(per * d * n * price)}</td>` : ""}</tr>`).join("")}</tbody></table></div>
+      <p class="small">Yearly return on the ${num(stake)} XEQM stake: <b>${fix(per * 365 / stake * 100)}%</b></p>`;
+  };
+  ["rwNodes", "rwActive", "rwDay", "rwPrice"].forEach(i => $(i).oninput = calc);
+  calc();
+}
 /* Tools > Bugs & Features: links to GitHub issues. The form opens with a title and a short outline filled in;
    nothing is sent from this server, and nothing about it (IP, keys, wallet, settings) is included. */
 function issuesPage() {
@@ -961,9 +990,10 @@ function issuesPage() {
 const PANES = {
   updates: ["Updates", "Get the newest panel from GitHub, and update the node image your nodes run.", () => loadUpdates()],
   seeds: ["Seed nodes", "The XEQM seed nodes new nodes find the network through: whether each one answers, and which of your nodes are connected to it.", () => loadSeeds()],
+  rewards: ["Rewards", "What your nodes earn. Service node rewards are shared evenly by every active node, so one node earns the network's daily rewards divided by the number of active nodes.", () => rewardsPage()],
   issues: ["Bugs & Features", "Found a bug, or want a feature? Tell us on GitHub. You need a free GitHub account and must be signed in to post.", () => issuesPage()],
   images: ["Docker images", "Every Docker image on this server and why it is kept. Old node images pile up after each upgrade; remove the ones nothing uses. Images in use, the node image in Settings and the Session Router base are protected.", () => loadImages()]};
-const PANE_TILES = [["updates", "Updates", "Panel version, updates and the node image"], ["seeds", "Seed nodes", "Whether the XEQM seed nodes answer"], ["images", "Docker images", "See every image and remove old ones"], ["issues", "Bugs & Features", "Report a bug or ask for a feature on GitHub"]];
+const PANE_TILES = [["updates", "Updates", "Panel version, updates and the node image"], ["seeds", "Seed nodes", "Whether the XEQM seed nodes answer"], ["images", "Docker images", "See every image and remove old ones"], ["rewards", "Rewards", "What your nodes earn a day, week, month and year"], ["issues", "Bugs & Features", "Report a bug or ask for a feature on GitHub"]];
 let toolPane = "";
 const paneOpen = k => T[cur].page === "tools" && toolPane === k && !!$("paneBody");
 function openPane(k) {

@@ -1879,6 +1879,38 @@ def act_scrape(job, p, send):
     return True
 
 
+# --------------------------------------------------------------------------- rewards (Tools > Rewards)
+# Reads the explorer's front page for the network's service node reward figures. Rewards are shared evenly by the
+# active service nodes, so one node earns about (SN rewards in 24 h) / (active nodes) a day. Cached for 5 minutes.
+rewards_cache = {"t": 0, "data": None}
+
+
+def rewards_info():
+    if rewards_cache["data"] and time.time() - rewards_cache["t"] < 300:
+        return rewards_cache["data"]
+    base = load_cfg()["scrape"]["explorer"].rstrip("/")
+    try:
+        req = urllib.request.Request(base + "/", headers={"User-Agent": "xeqm-panel"})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            page = r.read().decode("utf-8", "replace")
+    except (OSError, urllib.error.URLError) as e:
+        log_line("panel.log", f"rewards: explorer down ({getattr(e, 'reason', e)})")
+        return {"ok": False, "error": "Explorer down", "explorer": base}
+    text = re.sub(r"<script.*?</script>|<style.*?</style>", " ", page, flags=re.S | re.I)
+    text = re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", text)))
+
+    def num(pattern):
+        m = re.search(pattern + r"\s*:?\s*([0-9][0-9,]*(?:\.[0-9]+)?)", text, re.I)
+        return float(m.group(1).replace(",", "")) if m else None
+    data = {"ok": True, "explorer": base, "t": time.time(),
+            "per_block": num(r"SN Reward(?!s)"), "per_day": num(r"SN Rewards \(24h\)"),
+            "active": num(r"Active Service Nodes"), "stake": num(r"Staking Requirement"), "height": num(r"Block Height")}
+    if not (data["per_day"] and data["active"]):
+        return {"ok": False, "error": "The explorer page did not have the reward figures", "explorer": base}
+    rewards_cache.update(t=time.time(), data=data)
+    return data
+
+
 # --------------------------------------------------------------------------- server actions
 
 SSH_PUB = re.compile(r"^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com) AAAA[A-Za-z0-9+/]{20,}={0,2}( [\x20-\x7e]*)?$")
@@ -3523,6 +3555,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.send_json(server_overview())
             elif u.path == "/api/ssl":
                 self.send_json(ssl_status())
+            elif u.path == "/api/rewards":
+                self.send_json(rewards_info())
             elif u.path == "/api/images":
                 self.send_json(images_overview())
             elif u.path == "/api/seeds":

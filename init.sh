@@ -39,7 +39,15 @@ export DEBIAN_FRONTEND=noninteractive
 # A new server often runs its own updates for the first minutes; wait for them instead of failing.
 APT=(apt-get -o DPkg::Lock::Timeout=900)
 "${APT[@]}" update -qq
-"${APT[@]}" install -y -qq docker.io apache2 apache2-utils openssl rsync ufw python3 ca-certificates curl fail2ban >/dev/null
+PKGS=(apache2 apache2-utils openssl rsync ufw python3 ca-certificates curl fail2ban)
+# Keep a Docker that is already installed. Servers set up with get.docker.com have docker-ce and containerd.io,
+# which conflict with Ubuntu's docker.io package ("pkgProblemResolver::Resolve generated breaks").
+if command -v docker >/dev/null; then
+  echo "Docker is already installed ($(docker --version 2>/dev/null | cut -d, -f1)). Keeping it."
+else
+  PKGS+=(docker.io)
+fi
+"${APT[@]}" install -y -qq "${PKGS[@]}" >/dev/null
 systemctl enable --now docker >/dev/null
 
 say "Setting up $ROOT"

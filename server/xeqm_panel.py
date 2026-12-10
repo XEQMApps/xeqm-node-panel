@@ -576,15 +576,22 @@ jobs_lock = threading.Lock()
 busy = {"job": None}
 
 
+def running_job():
+    """The changing job (start, stop, ...) that is still running, or None. Finished jobs are cleared after an hour,
+    so the id in busy may point at one that is gone."""
+    j = jobs.get(busy["job"]) if busy["job"] else None
+    return j if j and not j.done else None
+
+
 def start_job(title, mutating, fn, *args):
     with jobs_lock:
-        if mutating and busy["job"] and not jobs[busy["job"]].done:
-            raise UserError(f"Busy: \"{jobs[busy['job']].title}\" is still running. Wait for it to finish.")
+        if mutating and (rj := running_job()):
+            raise UserError(f"Busy: \"{rj.title}\" is still running. Wait for it to finish.")
         job = Job(title, mutating)
         jobs[job.id] = job
         if mutating:
             busy["job"] = job.id
-        for old in [k for k, j in jobs.items() if j.done and time.time() - j.started > 3600]:
+        for old in [k for k, j in jobs.items() if j.done and time.time() - j.started > 3600 and k != busy["job"]]:
             del jobs[old]
 
     def wrap():
@@ -2341,8 +2348,8 @@ def status():
         "login_user": login_record()["user"],
         "alerts": {"now": len(net_alerts["problems"]), "recent": len(recent_alerts()), "checked": net_alerts["checked"]},
         "master_ready": master_ready_cached(),
-        "busy": jobs[busy["job"]].title if busy["job"] and not jobs[busy["job"]].done else "",
-        "busy_id": busy["job"] if busy["job"] and not jobs[busy["job"]].done else "",
+        "busy": rj.title if (rj := running_job()) else "",
+        "busy_id": rj.id if rj else "",
     }
 
 
@@ -2950,7 +2957,7 @@ def scheduler():
             now = datetime.datetime.now()
             today = now.strftime("%Y-%m-%d")
             hhmm = now.strftime("%H:%M")
-            idle = not (busy["job"] and not jobs[busy["job"]].done)
+            idle = not running_job()
             if idle:
                 sr_sync(p)   # relays follow the nodes: started with a node, removed when it stops or is removed
 
@@ -3674,15 +3681,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             elif u.path == "/api/chain/delete":
                 if body.get("confirm") != "delete":
                     return self.fail("Type delete to confirm.")
-                if busy["job"] and not jobs[busy["job"]].done:
-                    return self.fail(f"Wait for \"{jobs[busy['job']].title}\" to finish.")
+                if rj := running_job():
+                    return self.fail(f"Wait for \"{rj.title}\" to finish.")
                 chain_delete(str(body.get("name", "")))
                 self.send_json({"ok": True})
             elif u.path == "/api/backup/delete":
                 if body.get("confirm") != "delete":
                     return self.fail("Type delete to confirm.")
-                if busy["job"] and not jobs[busy["job"]].done:
-                    return self.fail(f"Wait for \"{jobs[busy['job']].title}\" to finish.")
+                if rj := running_job():
+                    return self.fail(f"Wait for \"{rj.title}\" to finish.")
                 delete_backup(str(body.get("stamp", "")))
                 self.send_json({"ok": True})
             elif u.path.startswith("/api/job/") and u.path.endswith("/stop"):

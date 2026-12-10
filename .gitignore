@@ -20,3 +20,4 @@ __pycache__/
 /session-router/
 /xeqm-core/
 /tools/export-old-keys.sh
+/tools/uninstall-panel.sh

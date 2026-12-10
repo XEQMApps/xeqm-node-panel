@@ -2,6 +2,8 @@
 
 A web control panel for running up to 12 XEQM service nodes on one Ubuntu 24.04 server.
 
+![Version](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2FXEQMApps%2Fxeqm-node-panel%2Fmain%2Fpanel.json&query=%24.version&label=version&color=blue)
+
 <p>
   <img src="docs/panel-setup.png" alt="Set up page: master and 12 synced nodes" width="49%">
   <img src="docs/panel-keys.png" alt="Keys list with a Copy button for each registration command" width="49%">

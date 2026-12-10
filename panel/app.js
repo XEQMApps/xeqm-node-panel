@@ -171,6 +171,8 @@ function parkedSync(k) {
 /* New nodes always start from a copy of master, and only once master is synced (the back end enforces it too),
    so nodes never sync the chain themselves and pin the CPU. */
 function chainField() { return null; }
+/* Restored keys: the default waits until the old server has gone quiet (its last uptime proof is over an hour old). */
+const OLD_SERVER = ["oldserver", "Old server check", "check", [["check", "Check the network (safe): not started if active elsewhere in the last hour"], ["skip", "Skip the check: I already stopped it on the old server"]]];
 function masterGate(title) {
   const r = S && S.master_ready;
   if (r && r[0]) return false;
@@ -399,7 +401,7 @@ function nodeCard(k) {
   if (why) return info(`${t.tab}: ${sn(n)}`, `${sn(n)} ${why}.`);
   const type = t.type ? t.type(x) : t.danger ? `${t.action} ${sn(n)}` : "";
   const go = (vals, confirm) => runAction(`${t.tab}: ${sn(n)}`, {action: t.action, slot: n, params: vals, confirm});
-  const fields = t.action === "create" && chainField() ? [chainField()] : t.fields || [];
+  const fields = t.action === "create" && x.restored ? [OLD_SERVER] : t.action === "create" && chainField() ? [chainField()] : t.fields || [];
   if (t.ask || fields.length || type) return ask({title: `${t.tab}: ${sn(n)}`, text: t.ask ? t.ask(x) : "", fields, type, danger: t.danger || !!type, run: go});
   go({}, "").catch(e => info(t.tab, e.message));
 }
@@ -1090,9 +1092,9 @@ document.addEventListener("click", e => {
   else if (b.id === "startRestored") {
     if (masterGate("Start restored nodes")) return;
     const rs = SLOTS.filter(i => slot(i).restored && slot(i).container === "none");
-    ask({title: "Start restored nodes", danger: true, type: "start restored", fields: chainField() ? [chainField()] : [],
+    ask({title: "Start restored nodes", danger: true, type: "start restored", fields: [OLD_SERVER, ...(chainField() ? [chainField()] : [])],
       text: `Creates and starts ${rs.map(sn).join(", ")} with their restored keys. Each node is first checked against the network and is not started if its keys are still active on another server. Only continue once these nodes are stopped on their old server.`,
-      run: (v, c) => runAction("Start restored nodes", {action: "create", slot: "all", params: {restored: true, chain: v.chain || "none"}, confirm: c})});
+      run: (v, c) => runAction("Start restored nodes", {action: "create", slot: "all", params: {restored: true, chain: v.chain || "none", oldserver: v.oldserver}, confirm: c})});
   }
   else if (b.dataset.parked) { parkedAction(b.dataset.parked); }
   else if (b.dataset.goto) { const [tab, pane] = b.dataset.goto.split(":"); if (pane) toolPane = pane; cur = T.findIndex(t => t.tab === tab); render(true); }

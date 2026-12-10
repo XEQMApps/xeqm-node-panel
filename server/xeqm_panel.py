@@ -686,7 +686,8 @@ def elsewhere_check(p, n, pubkey):
                 age = time.time() - proof if proof else None
                 if ip and ip != p["server"]["public_ip"] and age is not None and age < 3600:
                     return True, (f"These keys sent an uptime proof from {ip} {int(age // 60)} minutes ago. "
-                                  f"Stop the node on that server and wait about an hour before starting it here.")
+                                  f"Stop the node on that server and wait about an hour before starting it here, "
+                                  f"or, if it is already stopped, start it again and pick Skip the check.")
                 return False, f"Checked with {name(m)}: these keys are not active on another server."
             return False, f"Checked with {name(m)}: these keys are not registered on the network yet."
     return False, "Could not check the network (no synced node is running here)."
@@ -700,9 +701,16 @@ def act_create(job, p, n, params):
     if restored:
         pk = key_pubkey_from_file(n)
         blocked, msg = elsewhere_check(p, n, pk)
-        job.say(msg)
-        if blocked:
-            raise UserError(f"{name(n)} was not started.")
+        if blocked and params.get("oldserver") == "skip":
+            # The user says the old node is stopped: start now instead of waiting for its last proof to age out.
+            seen = msg.split(" Stop the node")[0]
+            job.say(seen)
+            job.say(f"Skip the check was picked: starting {name(n)} now. Make sure it is stopped on the old server.")
+            log_line("actions.log", f"{name(n)}: started with the old-server check skipped. {seen}")
+        else:
+            job.say(msg)
+            if blocked:
+                raise UserError(f"{name(n)} was not started.")
     rc = job.cmd(container_args(p, n), timeout=900)
     if rc != 0:
         return False

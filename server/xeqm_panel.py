@@ -1875,8 +1875,8 @@ def act_scrape(job, p, send):
         if send:
             telegram_send(p, f"{head}\nExplorer down")
         raise UserError("Explorer down")
-    # The preview shows a piece of each public key to tell the nodes apart. Telegram gets only the node number and
-    # the value: public keys, even shortened, are never sent.
+    # Preview scrape shows a piece of each public key to tell the nodes apart. Send scrape shows and sends only the
+    # node number and the value: public keys, even shortened, never go to Telegram.
     report, tg = [head], [head]
     for i, (n, pk) in enumerate(rows):
         if i and n > len(SLOTS) and (n - 1) % len(SLOTS) == 0:   # a line before 13, 25, 37, like the old report
@@ -1889,7 +1889,7 @@ def act_scrape(job, p, send):
             value = value or "no answer"   # the reason goes to panel.log, not into the report
         report.append(f"{n:02d}:{tag} {value}")
         tg.append(f"{n:02d}: {value}")
-    for line in report:
+    for line in tg if send else report:   # Send scrape shows exactly what goes to Telegram
         job.say(line)
     if send:
         ok, msg = telegram_send(p, "\n".join(tg))

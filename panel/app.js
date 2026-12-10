@@ -119,7 +119,7 @@ const T = [
     ["alerts", "Send alerts", "Send the alert report to Telegram now", {params: {send: true}}]]},
   {tab: "Scrape", h: "Scrape Explorer", p: "Reads each node's allowed downtime from the public XEQM explorer, as a second opinion next to Reports. The explorer is often down, so it never raises alerts, and its schedule to Telegram is off unless you turn it on.", page: "scrape", list: [
     ["scrape", "Preview scrape", "Read the explorer and show the results here only, not sent", {}],
-    ["scrape", "Send scrape", "Read the explorer and send the results to Telegram now", {params: {send: true}}]]},
+    ["scrape", "Send scrape", "Read the explorer and send the results to Telegram now: node numbers and allowed downtime, no keys", {params: {send: true}}]]},
   {tab: "Stream logs", h: "Stream service node logs", p: "Opens a live log.", action: "stream", rule: "exists", noAll: 1},
   {tab: "Last 100 logs", h: "Last 100 log lines", p: "Opens the most recent 100 log lines.", action: "logs100", rule: "exists", all: "Show all logs"},
   {tab: "Last 200 logs", h: "Last 200 log lines", p: "Opens the most recent 200 log lines.", action: "logs200", rule: "exists", all: "Show all logs"},

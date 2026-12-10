@@ -1875,21 +1875,24 @@ def act_scrape(job, p, send):
         if send:
             telegram_send(p, f"{head}\nExplorer down")
         raise UserError("Explorer down")
-    report = [head]
+    # The preview shows a piece of each public key to tell the nodes apart. Telegram gets only the node number and
+    # the value: public keys, even shortened, are never sent.
+    report, tg = [head], [head]
     for i, (n, pk) in enumerate(rows):
         if i and n > len(SLOTS) and (n - 1) % len(SLOTS) == 0:   # a line before 13, 25, 37, like the old report
-            report.append("--------")
-        tag = f" {pk[:4]}...{pk[-4:]}" if pk else ""   # a piece of the public key, to tell the nodes apart
+            report.append("--------"); tg.append("--------")
+        tag = f" {pk[:4]}...{pk[-4:]}" if pk else ""
         if n in free or not pk:
             value = "FREE"
         else:
             value, err = got[n]
             value = value or "no answer"   # the reason goes to panel.log, not into the report
         report.append(f"{n:02d}:{tag} {value}")
+        tg.append(f"{n:02d}: {value}")
     for line in report:
         job.say(line)
     if send:
-        ok, msg = telegram_send(p, "\n".join(report))
+        ok, msg = telegram_send(p, "\n".join(tg))
         job.say(msg)
     return True
 

@@ -665,7 +665,9 @@ async function loadScrape() {
 function imageBox() {
   const img = CFG.server.image, nodes = S ? S.slots.filter(x => x.container !== "none") : [];
   const old = nodes.filter(x => x.image_current === false), have = S && S.ready.image;
-  const state = !have ? `<span class="pill warn">Not downloaded</span>` : old.length ? `<span class="pill warn">${old.length} node${old.length > 1 ? "s" : ""} on an older image</span>` : `<span class="pill good">Downloaded${nodes.length ? ", all nodes up to date" : ""}</span>`;
+  const k = S && S.keeper, mOld = !!(k && k.state !== "none" && k.image_current === false);
+  const oldText = [old.length ? `${old.length} node${old.length > 1 ? "s" : ""}` : "", mOld ? "master" : ""].filter(Boolean).join(" and ");
+  const state = !have ? `<span class="pill warn">Not downloaded</span>` : oldText ? `<span class="pill warn">${oldText} on an older image</span>` : `<span class="pill good">Downloaded${nodes.length ? ", all nodes up to date" : ""}</span>`;
   return `<form class="bwbox" id="imgForm"><h3>Node image</h3>
     <div class="fields"><div class="fld"><label for="c-image">Image</label><input type="text" id="c-image" value="${esc(img)}" autocomplete="off" spellcheck="false"><span class="small">Name and version, like ghcr.io/xeqmlabs/xeqm-node:v1.1.4. With :latest, Download image gets the newest one.</span></div></div>
     <div class="ready">${state}</div>
@@ -684,7 +686,9 @@ function wireImageBox() {
     if (changed) ask({title: "Download the new image?", text: `Saved ${v}. Download it now? Running nodes keep their current image until you click Upgrade nodes.`, run: pull});
   };
   $("imgPull").onclick = pull;
-  $("imgUp").onclick = () => { const n = S.slots.filter(x => x.container !== "none" && x.image_current !== true);
+  $("imgUp").onclick = () => { const k = S.keeper;
+    const n = [...S.slots.filter(x => x.container !== "none" && x.image_current !== true),
+      ...(k && k.state !== "none" && k.image_current !== true ? [{name: "master"}] : [])];
     if (!n.length) return info("Upgrade nodes", "Every node already runs the image in Settings.");
     ask({title: "Upgrade nodes", text: `Re-creates ${n.map(x => x.name).join(", ")} on ${CFG.server.image}, one at a time. Each node is offline for a minute or two while it restarts; keys and data stay. Stopped nodes are left stopped.`, type: "upgrade", danger: true,
       run: (v, c) => runAction("Upgrade nodes", {action: "upgrade_nodes", confirm: c})}); };

@@ -828,7 +828,13 @@ def act_upgrade(job, p):
             time.sleep(5)
         else:
             job.say(f"{name(n)} is running but has not answered yet (it may be busy). Going on.")
-    st = keeper_state()
+        # The relay lost the old node's control socket: restart it so it connects to the new one. A node without a
+        # relay gets one from sr_sync after the job.
+        if p["server"]["session_router"] == "on" and st.get(sr_name(n)):
+            if job.cmd(["docker", "restart", "-t", "30", sr_name(n)], timeout=120) == 0:
+                job.say(f"{sr_name(n)}: relay restarted")
+            else:
+                job.say(f"{sr_name(n)}: relay could not be restarted. Turn Session Router off and on to fix it.")
     if st and st["image_id"] != want:
         job.say("--- master")
         was = st["state"] == "running"

@@ -670,7 +670,7 @@ function imageBox() {
     <div class="fields"><div class="fld"><label for="c-image">Image</label><input type="text" id="c-image" value="${esc(img)}" autocomplete="off" spellcheck="false"><span class="small">Name and version, like ghcr.io/xeqmlabs/xeqm-node:v1.1.4. With :latest, Download image gets the newest one.</span></div></div>
     <div class="ready">${state}</div>
     ${old.length ? `<p class="small">Older image: ${old.map(x => x.name).join(", ")}</p>` : ""}
-    <p class="small">To update: change the name if needed and Save, then Download image, then Upgrade nodes. Upgrade re-creates each node on the new image one at a time, with the same keys and data, and waits for it to come back before the next.</p>
+    <p class="small">To update: change the name if needed and Save, then Download image, then Upgrade nodes. Upgrade re-creates each node on the new image one at a time, with the same keys and data, waits for it to come back, then restarts its Session Router relay, before the next.</p>
     <div class="row"><button class="btn go">Save</button><button class="btn" type="button" id="imgPull">Download image</button><button class="btn" type="button" id="imgUp">Upgrade nodes</button></div>
     <p class="bwmsg" id="imgMsg" role="status"></p></form>`;
 }
@@ -687,7 +687,7 @@ function wireImageBox() {
   $("imgUp").onclick = () => { const n = S.slots.filter(x => x.container !== "none" && x.image_current !== true);
     if (!n.length) return info("Upgrade nodes", "Every node already runs the image in Settings.");
     ask({title: "Upgrade nodes", text: `Re-creates ${n.map(x => x.name).join(", ")} on ${CFG.server.image}, one at a time. Each node is offline for a minute or two while it restarts; keys and data stay. Stopped nodes are left stopped.`, type: "upgrade", danger: true,
-      run: () => runAction("Upgrade nodes", {action: "upgrade_nodes"})}); };
+      run: (v, c) => runAction("Upgrade nodes", {action: "upgrade_nodes", confirm: c})}); };
 }
 async function loadSsh() {
   try { const r = await api("/api/sshkeys"); $("sshList").innerHTML = r.keys.length ? `<ul>${r.keys.map(k => `<li><span class="cmd">${esc(k.type)} …${esc(k.end)}</span> ${esc(k.comment)}</li>`).join("")}</ul>` : "No SSH keys yet. Password login is the only way in."; }

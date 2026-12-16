@@ -30,6 +30,7 @@ import secrets
 import shlex
 import shutil
 import socket
+import ssl
 import subprocess
 import tarfile
 import sys
@@ -41,6 +42,8 @@ import urllib.parse
 import urllib.request
 import uuid
 from pathlib import Path
+
+import qr   # server/qr.py: QR codes for pairing the Android app
 
 ROOT = Path(os.environ.get("XEQM_ROOT") or Path(__file__).resolve().parents[1])   # the panel folder itself
 CFG = ROOT / "xeqm.cfg"
@@ -1805,7 +1808,7 @@ def check_network_alerts(p, send=True):
             problems.append(f"{name(n)} is deregistered")
         elif now == "down":
             left = int(e.get("earned_downtime_blocks") or 0)
-            problems.append(f"{name(n)} is DECOMMISSIONED: {left} blocks (about {left * 2 // 60} h) until deregistration")
+            problems.append(f"{name(n)} is DECOMMISSIONED: {left} blocks (about {left // 60} h) until deregistration")
         net_seen[n] = now
         if not send:
             continue
@@ -2354,6 +2357,215 @@ def status():
         "busy": rj.title if (rj := running_job()) else "",
         "busy_id": rj.id if rj else "",
     }
+
+
+# --------------------------------------------------------------------------- app keys (Android app)
+# The XEQM Panel Android app reads this server's status with an app key, made in Server > App access. An app key can
+# only read GET /api/app/summary: no actions, no settings, no keys, no backups. Only a hash of each key is kept, in
+# app-keys.json; the key itself is shown once, as a QR code. A wrong key counts toward the login lockout and goes to
+# the auth log like a wrong password, so fail2ban blocks anyone guessing.
+
+APP_KEYS_FILE = ROOT / "app-keys.json"
+APP_KEY_MAX = 20
+APP_KEY_NAME = re.compile(r"[A-Za-z0-9 ._'-]{1,40}")
+APP_API = 1
+app_keys_lock = threading.Lock()
+app_key_seen = {}   # key id -> (time, ip) of the last use; written to the file at most every 5 minutes
+
+
+def load_app_keys():
+    try:
+        keys = json.loads(APP_KEYS_FILE.read_text())
+        return [k for k in keys if isinstance(k, dict) and {"id", "name", "hash"} <= k.keys()]
+    except (OSError, ValueError):
+        return []
+
+
+def save_app_keys(keys):
+    old = os.umask(0o077)
+    try:
+        tmp = APP_KEYS_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(keys, indent=2))
+        os.chmod(tmp, 0o600)
+        tmp.replace(APP_KEYS_FILE)
+    finally:
+        os.umask(old)
+
+
+def app_key_list():
+    with app_keys_lock:
+        keys = load_app_keys()
+    out = []
+    for k in keys:
+        seen = app_key_seen.get(k["id"])
+        out.append({"id": k["id"], "name": k["name"], "created": k.get("created", 0),
+                    "last_used": seen[0] if seen else k.get("last_used", 0), "last_ip": seen[1] if seen else k.get("last_ip", "")})
+    return out
+
+
+def served_cert_pin():
+    """SHA-256 of the certificate Apache serves, base64url. The app trusts exactly this certificate when the phone does
+    not trust it on its own (the self-signed one a new install has). Empty when it cannot be read."""
+    try:
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        with socket.create_connection(("127.0.0.1", 443), timeout=5) as sock, ctx.wrap_socket(sock) as tls:
+            der = tls.getpeercert(binary_form=True)
+        return base64.urlsafe_b64encode(hashlib.sha256(der).digest()).rstrip(b"=").decode()
+    except (OSError, ssl.SSLError, ValueError):
+        return ""
+
+
+def app_key_create(key_name, host):
+    """Make a new app key. Returns the pairing link and its QR code: the only time the key is shown."""
+    key_name = " ".join(str(key_name).split())
+    if not APP_KEY_NAME.fullmatch(key_name):
+        raise UserError("Give the key a name of 1 to 40 letters, numbers, spaces or . _ ' -, like My phone.")
+    p = load_cfg()
+    host = host if re.fullmatch(r"[A-Za-z0-9.\-]{1,253}(:\d{1,5})?|\[[0-9A-Fa-f:.]{2,45}\](:\d{1,5})?", host or "") else ""
+    host = host or p["server"]["public_ip"]
+    if not host:
+        raise UserError("Set the public IP in Settings first.")
+    token = "xqa_" + secrets.token_urlsafe(32)
+    with app_keys_lock:
+        keys = load_app_keys()
+        if len(keys) >= APP_KEY_MAX:
+            raise UserError(f"There are already {APP_KEY_MAX} app keys. Revoke one you no longer use first.")
+        if any(k["name"].lower() == key_name.lower() for k in keys):
+            raise UserError(f"There is already a key named {key_name}. Pick another name.")
+        kid = secrets.token_hex(4)
+        keys.append({"id": kid, "name": key_name, "hash": _hash(token), "created": int(time.time())})
+        save_app_keys(keys)
+    log_line("actions.log", f"app key made: {key_name} ({kid})")
+    server_name = p["server"]["name"] or socket.gethostname()
+    link = "xeqmpanel://pair?" + urllib.parse.urlencode({"u": f"https://{host}", "k": token, "f": served_cert_pin(), "n": server_name}, quote_via=urllib.parse.quote)
+    return {"id": kid, "name": key_name, "link": link, "qr": qr.svg(link), "url": f"https://{host}"}
+
+
+def app_key_revoke(kid):
+    with app_keys_lock:
+        keys = load_app_keys()
+        gone = [k for k in keys if k["id"] == kid]
+        if not gone:
+            raise UserError("That app key was not found.")
+        save_app_keys([k for k in keys if k["id"] != kid])
+        app_key_seen.pop(kid, None)
+    log_line("actions.log", f"app key revoked: {gone[0]['name']} ({kid})")
+    return {"ok": True}
+
+
+def app_key_check(ip, header):
+    """The app key from an Authorization: Bearer header, checked under the login lockout. Raises UserError."""
+    token = header[7:].strip() if header[:7].lower() == "bearer " else ""
+    found = {}
+
+    def check():
+        if not token.startswith("xqa_") or len(token) > 100:
+            return False
+        h = _hash(token)
+        with app_keys_lock:
+            for k in load_app_keys():
+                if hmac.compare_digest(k["hash"], h):
+                    found.update(k)
+                    return True
+        return False
+    try:
+        guarded(ip, check)
+    except UserError as e:
+        raise UserError("Too many tries. Wait a minute, then try again." if "Too many" in str(e) else "Wrong or revoked app key.")
+    now = time.time()
+    last = app_key_seen.get(found["id"])
+    app_key_seen[found["id"]] = (int(now), ip)
+    if not last or now - last[0] > 300 or last[1] != ip:
+        with app_keys_lock:
+            keys = load_app_keys()
+            for k in keys:
+                if k["id"] == found["id"]:
+                    k["last_used"], k["last_ip"] = int(now), ip
+            save_app_keys(keys)
+    return found
+
+
+app_cache = {"t": 0, "data": None}
+app_net = {"t": 0, "states": None, "error": ""}
+app_lock = threading.Lock()
+HEX_RUN = re.compile(r"[0-9a-fA-F]{8,}…?")
+
+
+def app_network_states(p):
+    """network_states(), kept for a minute: the network data changes once per block (2 minutes)."""
+    if time.time() - app_net["t"] > 60:
+        try:
+            app_net.update(states=network_states(p), error="")
+        except UserError as e:
+            app_net.update(states=None, error=str(e))
+        app_net["t"] = time.time()
+    return app_net["states"], app_net["error"]
+
+
+def refresh_rewards_later():
+    if time.time() - rewards_cache["t"] > 300 and not rewards_cache.get("busy"):
+        rewards_cache["busy"] = True
+
+        def go():
+            try:
+                if not rewards_info().get("ok"):
+                    rewards_cache["t"] = time.time()   # explorer down: try again in 5 minutes, not on every call
+            finally:
+                rewards_cache["busy"] = False
+        threading.Thread(target=go, daemon=True).start()
+
+
+def app_summary():
+    """What the Android app shows. Nothing secret: no keys (not even shortened), no wallet, no settings."""
+    with app_lock:
+        if app_cache["data"] and time.time() - app_cache["t"] < 10:
+            return app_cache["data"]
+        p = load_cfg()
+        s = status()
+        states, net_error = app_network_states(p)
+        nodes = []
+        for x in s["slots"]:
+            e = states.get(x["n"]) if states is not None else "unknown"
+            if e == "unknown":
+                network = "UNKNOWN"
+            elif e is None:
+                network = "FREE"
+            elif e == "missing":
+                network = "NOT_REGISTERED"
+            elif not e.get("funded"):
+                network = "AWAITING"
+            else:
+                network = "ACTIVE" if e.get("active") else "DOWN"
+            nodes.append({
+                "n": x["n"], "name": x["name"], "container": x["container"], "has_keys": x["keys"],
+                "answering": bool(x.get("rpc")), "synced": bool(x.get("synced")), "sync_note": x.get("sync_why", ""),
+                "height": x.get("height") or x.get("last_height"), "target": x.get("target_height") or x.get("last_target"),
+                "peers": x.get("peers"), "network": network,
+                "downtime_blocks": int(e.get("earned_downtime_blocks") or 0) if isinstance(e, dict) else None,
+                "session_router": x["sr"]})
+        k = s["keeper"]
+        master = None if not k else {
+            "container": k["state"], "height": k.get("height") or k.get("last_height"),
+            "target": k.get("target") or k.get("last_target"), "synced": bool(k.get("synced")), "peers": k.get("peers")}
+        refresh_rewards_later()
+        rw = rewards_cache["data"]
+        rewards = None if not rw else {
+            "per_block": rw.get("per_block"), "per_day": rw.get("per_day"), "active_nodes": rw.get("active"),
+            "per_node_day": round(rw["per_day"] / rw["active"], 2) if rw.get("per_day") and rw.get("active") else None}
+        scrub = lambda t: HEX_RUN.sub("…", t)
+        data = {
+            "api": APP_API, "time": int(time.time()),
+            "server": {"name": p["server"]["name"] or socket.gethostname(), "version": PANEL["version"]},
+            "busy": s["busy"],
+            "master": master, "nodes": nodes,
+            "network": {"ok": states is not None, "error": net_error},
+            "alerts": {"now": [scrub(x) for x in net_alerts["problems"]],
+                       "recent": [scrub(x) for x in recent_alerts()[-20:]], "checked": int(net_alerts["checked"])},
+            "rewards": rewards}
+        app_cache.update(t=time.time(), data=data)
+        return data
 
 
 # --------------------------------------------------------------------------- SSL certificate
@@ -3524,6 +3736,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send_plain(LOGIN_JS, "text/javascript; charset=utf-8")
         if u.path == "/setup.js":
             return self.send_plain(SETUP_JS, "text/javascript; charset=utf-8")
+        if u.path == "/api/app/summary":
+            try:
+                app_key_check(self.client_ip(), self.headers.get("Authorization", ""))
+                return self.send_json(app_summary())
+            except UserError as e:
+                return self.fail(str(e), 429 if "Too many" in str(e) else 401)
+            except Exception as e:
+                log_line("panel.log", traceback.format_exc())
+                return self.fail(f"Server error: {e}", 500)
         if not self.logged_in():
             return
         try:
@@ -3573,6 +3794,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.send_json(server_overview())
             elif u.path == "/api/ssl":
                 self.send_json(ssl_status())
+            elif u.path == "/api/appkeys":
+                self.send_json({"keys": app_key_list()})
             elif u.path == "/api/rewards":
                 self.send_json(rewards_info())
             elif u.path == "/api/images":
@@ -3706,6 +3929,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.send_json(save_config_form(body))
             elif u.path == "/api/config/raw":
                 self.send_json(save_config_raw(str(body.get("text", ""))))
+            elif u.path == "/api/appkeys/create":
+                host = (self.headers.get("X-Forwarded-Host") or self.headers.get("Host", "")).split(",")[0].strip()
+                self.send_json(app_key_create(body.get("name", ""), host))
+            elif u.path == "/api/appkeys/revoke":
+                self.send_json(app_key_revoke(str(body.get("id", ""))))
             else:
                 self.fail("Not found.", 404)
         except UserError as e:

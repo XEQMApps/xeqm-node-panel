@@ -48,6 +48,8 @@ A node's identity is two small files, `key_ed25519` and `key_bls`. **Export back
 
 **Scrape:** **Status > Scrape** reads each node's allowed downtime from the public XEQM explorer, as a second opinion next to Reports. It can include nodes on your other servers. The explorer is often down, so Scrape never raises alerts, and its Telegram schedule (every 15 minutes to every 12 hours) is off until you turn it on. When the explorer is down the message is just "Explorer down".
 
+**Android app:** **Server > App access** makes a key for the XEQM Panel Android app, shown once as a QR code you scan with the phone's camera. The app shows all your servers' nodes, allowed downtime, master, alerts and estimated rewards, and notifies you when a node goes down. App keys can only read status: they can't start or stop nodes, change settings, or see keys. Revoke a key there at any time. The app has its own repository: [xeqm-mobile-panel](https://github.com/XEQMApps/xeqm-mobile-panel).
+
 **Update:** **Server > Updates** checks GitHub for a newer panel and installs it with one click (it runs `git pull` and `init.sh` for you; the panel restarts and the page reloads). The node image is updated there too. By hand: `cd /root/xeqm-node-panel && git pull && ./init.sh`. Neither touches node keys or data.
 
 **Panel login:** the address shows only a login box until you log in. Change the user name or password in **Server > Settings > Panel login**; the password is stored only as a hash. Forgot it? `/root/xeqm-node-panel/init.sh --new-login` removes the login, logs out every session and prints a new setup code.

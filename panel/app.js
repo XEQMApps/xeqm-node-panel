@@ -125,6 +125,7 @@ const T = [
   {tab: "Last 200 logs", h: "Last 200 log lines", p: "Opens the most recent 200 log lines.", action: "logs200", rule: "exists", all: "Show all logs"},
   {tab: "Settings", h: "Settings", p: "The config file for this server, /root/xeqm-node-panel/xeqm.cfg.", page: "settings"},
   {tab: "SSL certificate", h: "SSL certificate", p: "The certificate that secures this panel's HTTPS address. Swap the self-signed one for a free, trusted Let's Encrypt certificate: no domain name needed.", page: "ssl"},
+  {tab: "App access", h: "App access", p: "Keys for the XEQM Panel Android app. A key can only read this server's status: it cannot start or stop nodes, change settings, or see keys.", page: "appkeys"},
   {tab: "Export backup", h: "Export backup", p: "Save your nodes' keys and the blockchain. Bring them back with Set up > Import backup.", page: "backup"},
   {tab: "Tools", h: "Tools", p: "Updates, seed nodes, Docker images, and quick checks of the server.", page: "tools", list: [
     ["containers", "Containers", "List all containers", {}],
@@ -138,7 +139,7 @@ const GROUPS = [["Set up", ["Set up", "New node", "Public keys", "200k solo regi
   ["Control", ["Start", "Restart", "Stop", "Sync with master", "Remove", "Purge data"]],
   ["Logs", ["Stream logs", "Last 100 logs", "Last 200 logs"]],
   ["Status", ["General status", "Chain height", "Registration status", "Reports", "Scrape", "Server"]],
-  ["Server", ["Settings", "SSL certificate", "Export backup", "Tools", "Tip the developer"]]]
+  ["Server", ["Settings", "SSL certificate", "App access", "Export backup", "Tools", "Tip the developer"]]]
   .map(g => ({name: g[0], ids: g[1].map(n => T.findIndex(t => t.tab === n))}));
 const last = GROUPS.map(g => g.ids[0]), groupOf = i => GROUPS.findIndex(g => g.ids.includes(i));
 
@@ -259,6 +260,7 @@ function render(force) {
   if (t.page === "backup") loadBackups();
   if (t.page === "tip") tipPage();
   if (t.page === "ssl") loadSSL();
+  if (t.page === "appkeys") loadAppKeys();
   if (t.page === "tools") loadTools();
   if (t.page === "reports") loadReports();
   if (t.page === "scrape") loadScrape();
@@ -690,6 +692,44 @@ function wireImageBox() {
 async function loadSsh() {
   try { const r = await api("/api/sshkeys"); $("sshList").innerHTML = r.keys.length ? `<ul>${r.keys.map(k => `<li><span class="cmd">${esc(k.type)} …${esc(k.end)}</span> ${esc(k.comment)}</li>`).join("")}</ul>` : "No SSH keys yet. Password login is the only way in."; }
   catch (e) { $("sshList").textContent = e.message; }
+}
+
+/* ---------------------------------------------------------------- app access (Android app) */
+const when = t => t ? new Date(t * 1000).toLocaleString([], {dateStyle: "medium", timeStyle: "short"}) : "never";
+async function loadAppKeys() {
+  $("pg").innerHTML = `<div class="bwgrid">
+    <form class="bwbox" id="akForm" autocomplete="off"><h3>New app key</h3>
+      <p class="small muted">Make one key for each phone. The key is shown once, as a QR code: scan it with the phone's camera or in the app's Add server. You can revoke a key at any time.</p>
+      <div class="fields"><div class="fld"><label for="akName">Name</label><input type="text" id="akName" maxlength="40" placeholder="My phone" spellcheck="false"></div></div>
+      <div class="row"><button class="btn go">Make key</button></div><p class="bwmsg" id="akMsg" role="status"></p></form>
+    <div class="bwbox"><h3>App keys</h3><div id="akList" class="muted">Loading…</div></div></div>`;
+  $("akForm").onsubmit = async e => {
+    e.preventDefault();
+    try { showPairing(await api("/api/appkeys/create", {name: $("akName").value.trim()})); $("akName").value = ""; $("akMsg").textContent = ""; listAppKeys(); }
+    catch (err) { $("akMsg").className = "bwmsg bad"; $("akMsg").textContent = err.message; }
+  };
+  listAppKeys();
+}
+async function listAppKeys() {
+  try {
+    const keys = (await api("/api/appkeys")).keys;
+    if (T[cur].page !== "appkeys") return;
+    $("akList").innerHTML = keys.length ? `<div class="scrollx"><table class="keys"><thead><tr><th>Name</th><th>Made</th><th>Last used</th><th></th></tr></thead><tbody>${keys.map((k, i) =>
+      `<tr><td>${esc(k.name)}</td><td>${esc(when(k.created))}</td><td>${esc(when(k.last_used))}${k.last_ip ? `<br><span class="small muted">from ${esc(k.last_ip)}</span>` : ""}</td><td><button class="btn bad" data-ak="${i}">Revoke</button></td></tr>`).join("")}</tbody></table></div>`
+      : "No app keys yet.";
+    $("akList").querySelectorAll("[data-ak]").forEach(b => b.onclick = () => { const k = keys[+b.dataset.ak];
+      ask({title: `Revoke ${k.name}`, danger: true, text: `The app on ${k.name} can no longer read this server. To use it again, make a new key.`,
+        run: async () => { await api("/api/appkeys/revoke", {id: k.id}); shut(); toast(`Revoked ${k.name}`); listAppKeys(); }}); });
+  } catch (e) { $("akList").textContent = e.message; }
+}
+function showPairing(r) {
+  stopPolling(false);
+  $("scT").textContent = `Pair ${r.name}`; $("scState").hidden = true; $("scOut").hidden = true;
+  $("scBody").innerHTML = `<p>Scan this with the phone's camera, or in the XEQM Panel app under <b>Add server</b>. <b>It is shown only this once.</b></p>
+    <div class="qrbox"><img alt="QR code with the pairing link" src="data:image/svg+xml;base64,${btoa(r.qr)}"></div>
+    <p class="small muted">No camera? Copy the pairing link and paste it in the app. Keep it private: anyone with it can read this server's status until you revoke the key.</p>`;
+  btns([["Copy pairing link", "", () => copyText(r.link, "pairing link")], ["Done", "go", shut]]);
+  open();
 }
 
 /* ---------------------------------------------------------------- export and import backups */

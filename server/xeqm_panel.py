@@ -835,6 +835,7 @@ def act_upgrade(job, p):
                 job.say(f"{sr_name(n)}: relay restarted")
             else:
                 job.say(f"{sr_name(n)}: relay could not be restarted. Turn Session Router off and on to fix it.")
+    st = keeper_state()
     if st and st["image_id"] != want:
         job.say("--- master")
         was = st["state"] == "running"

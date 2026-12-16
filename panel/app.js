@@ -222,7 +222,7 @@ function header() {
     : con.length === run.length ? ["good", `${con.length}/${run.length}`, `Routing: all ${run.length} running nodes are connected to their Session Router relay.`]
     : ["warn", `${con.length}/${run.length}`, `${con.length} of ${run.length} running nodes are connected to their relay. A new relay takes a minute or two.`];
   const sw = `<button type="button" class="switch" role="switch" aria-checked="${on}" aria-label="Session Router" id="srSw" title="${on ? "Turn Session Router off" : "Turn Session Router on"}"><span></span></button>
-    <div title="${esc(tip)}"><span class="srlabel">Session Router${S.session_router.version ? ` ${esc(S.session_router.version)}` : ""}</span><span class="srstate"><i class="dot ${cls}"></i>${esc(text)}</span></div>`;
+    <div title="${esc(tip)}"><span class="srlabel">Session Router${S.session_router.version ? ` ${esc(S.session_router.version)}` : ""}${S.session_router.old || S.session_router.newer ? ` <b class="srupd" title="${S.session_router.old ? `${S.session_router.old} relay(s) run an older version` : `${esc(S.session_router.latest)} is out`}: see Tools &gt; Updates">update</b>` : ""}</span><span class="srstate"><i class="dot ${cls}"></i>${esc(text)}</span></div>`;
   if ($("sr").innerHTML !== sw) $("sr").innerHTML = sw;
   /* Alerts: red count = problems right now (decommissioned, deregistered); amber = alerts in the last 24 hours. */
   const a = S.alerts || {now: 0, recent: 0}, acls = a.now ? "bad" : a.recent ? "warn" : "";
@@ -676,6 +676,29 @@ function imageBox() {
     <div class="row"><button class="btn go">Save</button><button class="btn" type="button" id="imgPull">Download image</button><button class="btn" type="button" id="imgUp">Upgrade nodes</button></div>
     <p class="bwmsg" id="imgMsg" role="status"></p></form>`;
 }
+/* Session Router: the version this panel pins, what each relay runs, the newest release on GitHub, and Update relays.
+   A new release is only reported: it is used once it is pinned in panel.json and the panel is updated. */
+function srBox() {
+  const r = S.session_router, rel = r.relays || {}, ids = Object.keys(rel).sort((a, b) => a - b);
+  const pill = !r.ready ? ["warn", "Not downloaded"] : r.old ? ["warn", `${r.old} relay${r.old > 1 ? "s" : ""} on an older version`]
+    : r.newer ? ["warn", `${r.latest} available`] : ["good", ids.length ? "All relays up to date" : "Up to date"];
+  const slot = n => S.slots.find(x => x.n === +n) || {};
+  const rows = ids.map(n => { const x = slot(n), cur = rel[n] === r.version;
+    return `<tr><td>${esc(x.name || "sn" + String(n).padStart(2, "0"))}</td><td class="${cur ? "" : "err"}">${esc(rel[n] || "?")}</td><td>${srConnected(x) ? "connected" : `<span class="muted">${x.container === "running" ? "waiting" : "node stopped"}</span>`}</td></tr>`; }).join("");
+  return `<div class="bwbox" id="srBox"><h3>Session Router <span class="pill ${pill[0]}">${esc(pill[1])}</span></h3>
+    <dl class="kv"><dt>This panel</dt><dd>${esc(r.version)}${r.ready ? "" : " (not downloaded)"}</dd>
+      <dt>Newest on GitHub</dt><dd>${r.check_error ? `<span class="err">${esc(r.check_error)}</span>` : esc(r.latest || "-")} · checked ${sinceCheck(r.checked)}</dd>
+      <dt>Switch</dt><dd>${r.on ? "On" : "Off"}</dd></dl>
+    ${rows ? `<div class="scrollx"><table class="spec"><thead><tr><th>Relay</th><th>Version</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table></div>` : ""}
+    ${r.newer ? `<p class="small"><b>${esc(r.latest)} is out.</b> It is used once it is pinned in panel.json (tag and checksum) and this panel is updated with Update panel. Then click Update relays.</p>` : ""}
+    <p class="small">Update relays downloads ${esc(r.version)} if needed (checked against the pinned checksum) and moves each relay onto it, one at a time. A relay is down a few seconds; its node keeps running. If a download fails, relays stay on the version they run.</p>
+    <div class="row"><button class="btn" type="button" id="srCheck">Check for release</button><button class="btn go" type="button" id="srUpd" ${!r.ready || r.old ? "" : "disabled"}>Update relays</button></div></div>`;
+}
+function wireSrBox() {
+  $("srCheck").onclick = () => runAction("Session Router release check", {action: "sr_check"}).catch(e => info("Session Router", e.message));
+  $("srUpd").onclick = () => ask({title: "Update relays", text: `Moves each relay onto Session Router ${S.session_router.version}, one at a time. Nodes keep running.`,
+    run: () => runAction("Update relays", {action: "sr_update"})});
+}
 function wireImageBox() {
   const msg = (cls, t) => { $("imgMsg").className = "bwmsg " + cls; $("imgMsg").textContent = t; };
   const pull = () => runAction("Download image", {action: "pull_image"}).catch(e => info("Download image", e.message));
@@ -965,8 +988,8 @@ async function loadUpdates(fetch) {
       <div class="row"><button class="btn" id="updCheck" ${r.git && !r.problem ? "" : "disabled"}>Check for updates</button>
         <button class="btn go" id="updGo" ${can ? "" : "disabled"}>Update panel</button></div>
       <p class="small muted">Update panel pulls the newest version from GitHub and runs init.sh again, the same as <span class="cmd">git pull &amp;&amp; sudo ./init.sh</span> in ${esc(r.folder)}. Running nodes keep running; settings, keys and your login stay. The panel restarts and this page reloads by itself, in about a minute. init.sh's output goes to ${esc(r.log)}.</p></div>
-    ${imageBox()}</div>`;
-  wireImageBox();
+    ${imageBox()}${srBox()}</div>`;
+  wireImageBox(); wireSrBox();
   $("devSessionCopy").onclick = () => copyText(P.developer_session_id, "Session ID");
   $("updCheck").onclick = () => { $("updCheck").disabled = true; $("updCheck").textContent = "Checking…"; loadUpdates(true); };
   $("updGo").onclick = () => ask({title: "Update the panel", type: "update",

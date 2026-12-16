@@ -2017,6 +2017,10 @@ def server_action(action, params, confirm):
             image_cache["t"] = 0
             return ok
         return start_job("download image", True, pull)
+    if action == "sr_check":
+        return start_job("Session Router release check", False, act_sr_check)
+    if action == "sr_update":
+        return start_job("update relays", True, act_sr_update, p)
     if action == "upgrade_nodes":
         if confirm != "upgrade":
             raise UserError("Type upgrade to confirm.")
@@ -2355,8 +2359,7 @@ def status():
                   "telegram": bool(p["telegram"]["token"] and p["telegram"]["chat_id"])},
         "slots": slots,
         "keeper": keeper_info(),
-        "session_router": {"on": srv["session_router"] == "on", "version": SR_TAG.replace("sidecar-", ""), "ready": sr_ready(),
-                           "fresh": SR_FRESH},
+        "session_router": sr_status(srv),
         "panel": {k: PANEL[k] for k in ("version", "app_name", "built_by", "source_url", "developer_session_id", "developer_address", "tip")},
         "login_user": login_record()["user"],
         "alerts": {"now": len(net_alerts["problems"]), "recent": len(recent_alerts()), "checked": net_alerts["checked"]},
@@ -2672,6 +2675,140 @@ def sr_has_socket_flag(names):
     return {l.split(" ", 1)[0].lstrip("/") for l in out.splitlines() if "--lmq-local-control=" in l}
 
 
+# Session Router versions. The panel runs the release pinned in panel.json (tag and checksum); a new one comes with a
+# panel update. Each relay runs the package folder it was started with, so after an update the relays move to the new
+# version with Update relays (Tools > Updates > Session Router). Once a day the panel asks GitHub whether a newer
+# release exists, only to tell you: it never installs a release that is not pinned.
+SR_RELEASE_FILE = SR_DIR / "release.json"
+sr_ver_cache = {"t": 0, "v": {}}
+sr_missing_told = set()
+
+
+def tag_ver(tag):
+    m = re.search(r"v?(\d+)\.(\d+)\.(\d+)", tag or "")
+    return tuple(int(x) for x in m.groups()) if m else ()
+
+
+def sr_short(tag):
+    return (tag or "").replace("sidecar-", "")
+
+
+def sr_versions(fresh=False):
+    """{slot: tag} for each relay container: the package folder it mounts at /opt/sr. Cached 30 s."""
+    if not fresh and time.time() - sr_ver_cache["t"] < 30:
+        return sr_ver_cache["v"]
+    st = docker_states() or {}
+    names = [sr_name(n) for n in SLOTS if st.get(sr_name(n))]
+    out, v = "", {}
+    if names:
+        try:
+            _, out = run(["docker", "inspect", "-f",
+                          '{{.Name}} {{range .Mounts}}{{if eq .Destination "/opt/sr"}}{{.Source}}{{end}}{{end}}', *names], timeout=30)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    for line in out.splitlines():
+        nm, _, src = line.strip().partition(" ")
+        m = re.fullmatch(r"/?sn(\d\d)-sr", nm)
+        if m and src:
+            v[int(m.group(1))] = Path(src).name
+    sr_ver_cache.update(t=time.time(), v=v)
+    return v
+
+
+def sr_release():
+    try:
+        return json.loads(SR_RELEASE_FILE.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def sr_check_release():
+    """Ask GitHub for the newest release of the pinned kind (sidecar-vX.Y.Z). Alerts once per new version."""
+    info = sr_release()
+    m = re.search(r"github\.com/([\w.-]+/[\w.-]+)/releases", PANEL["session_router"]["url"])
+    prefix = SR_TAG.rsplit("-v", 1)[0] + "-v"
+    try:
+        req = urllib.request.Request(f"https://api.github.com/repos/{m.group(1)}/releases?per_page=30",
+                                     headers={"User-Agent": "xeqm-panel", "Accept": "application/vnd.github+json"})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            data = json.load(r)
+        tags = [x.get("tag_name", "") for x in data if isinstance(x, dict) and not x.get("draft") and not x.get("prerelease")]
+        tags = [t for t in tags if t.startswith(prefix) and tag_ver(t)]
+        info.update(latest=max(tags, key=tag_ver) if tags else "", error="")
+    except Exception as e:
+        info["error"] = f"Could not ask GitHub: {e}"[:200]
+    info["checked"] = time.time()
+    new = info.get("latest", "")
+    if new and tag_ver(new) > tag_ver(SR_TAG) and info.get("told") != new:
+        info["told"] = new
+        alert(f"Session Router {sr_short(new)} is out; this panel runs {sr_short(SR_TAG)}. It is used once the panel "
+              f"pins it and is updated: then click Update relays in Tools > Updates.")
+    SR_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = SR_RELEASE_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(info, indent=2))
+    tmp.replace(SR_RELEASE_FILE)
+    return info
+
+
+def act_sr_check(job):
+    info = sr_check_release()
+    if info.get("error"):
+        job.say(info["error"])
+        return False
+    new = info.get("latest", "")
+    if not new:
+        job.say("No release found on GitHub.")
+    elif tag_ver(new) > tag_ver(SR_TAG):
+        job.say(f"Session Router {sr_short(new)} is out; this panel runs {sr_short(SR_TAG)}.\n"
+                f"To use it: pin it in panel.json (tag and sha256_amd64), push, Update panel, then Update relays.")
+    else:
+        job.say(f"Up to date: {sr_short(SR_TAG)} is the newest release.")
+    return True
+
+
+def act_sr_update(job, p):
+    """Download the pinned release if needed, then move each running relay onto it, one at a time."""
+    if not sr_install(job):
+        alert(f"Session Router {sr_short(SR_TAG)} could not be downloaded. Relays stay on the version they run.")
+        return False
+    if job.cmd(["docker", "pull", "-q", SR_BASE], timeout=900) != 0:
+        return False
+    if p["server"]["session_router"] != "on":
+        job.say(f"Session Router {sr_short(SR_TAG)} is ready. The switch is off, so there are no relays to move.")
+        return True
+    st = docker_states() or {}
+    vers = sr_versions(fresh=True)
+    todo = [n for n in SLOTS if st.get(sr_name(n)) and st.get(name(n), {}).get("state") == "running" and vers.get(n) != SR_TAG]
+    if not todo:
+        job.say(f"Every relay already runs {sr_short(SR_TAG)}.")
+    for n in todo:
+        if job.stop.is_set():
+            job.say("Stopped before the next relay.")
+            return False
+        job.say(f"--- {sr_name(n)}: {sr_short(vers.get(n)) or '?'} -> {sr_short(SR_TAG)}")
+        run(["docker", "rm", "-f", sr_name(n)], timeout=60)
+        if job.cmd(sr_args(p, n), timeout=120) != 0:
+            alert(f"Relay update stopped: {sr_name(n)} did not start on Session Router {sr_short(SR_TAG)}.")
+            return False
+    # Remove package folders no relay uses any more.
+    used = set(sr_versions(fresh=True).values()) | {SR_TAG}
+    for d in SR_DIR.iterdir() if SR_DIR.is_dir() else []:
+        if d.is_dir() and re.fullmatch(r"[a-z]+-v\d+\.\d+\.\d+", d.name) and d.name not in used:
+            shutil.rmtree(d, ignore_errors=True)
+            job.say(f"Removed the old package {d.name}")
+    job.say(f"Done. Relays run {sr_short(SR_TAG)}; each reconnects to its node within a minute or two.")
+    return True
+
+
+def sr_status(srv):
+    vers, rel = sr_versions(), sr_release()
+    new = rel.get("latest", "")
+    return {"on": srv["session_router"] == "on", "version": sr_short(SR_TAG), "ready": sr_ready(), "fresh": SR_FRESH,
+            "relays": {str(n): sr_short(t) for n, t in vers.items()}, "old": sum(1 for t in vers.values() if t != SR_TAG),
+            "latest": sr_short(new), "newer": bool(new) and tag_ver(new) > tag_ver(SR_TAG),
+            "checked": rel.get("checked", 0), "check_error": rel.get("error", "")}
+
+
 def sr_args(p, n):
     folder = NODES / name(n) / "relay"
     ini = folder / "relay.ini"
@@ -2721,13 +2858,22 @@ def sr_sync(p=None, job=None):
     st = docker_states()
     if st is None:
         return
-    on = p["server"]["session_router"] == "on" and sr_ready() and bool(p["server"]["public_ip"])
+    on = p["server"]["session_router"] == "on" and bool(p["server"]["public_ip"])
+    # Without the pinned package (a failed download after a panel update) no relay can start, but the running ones
+    # keep their own package folder: leave them running and say so once, instead of removing them.
+    ready = sr_ready()
+    if on and not ready and SR_TAG not in sr_missing_told:
+        sr_missing_told.add(SR_TAG)
+        alert(f"Session Router {sr_short(SR_TAG)} is not downloaded, so no new relay can start. Running relays stay on "
+              f"their version. Click Update relays in Tools > Updates to download it.")
     running = [name(n) for n in SLOTS if st.get(name(n), {}).get("state") == "running"]
     ok = sr_has_socket_flag(running) if on else set()
     for n in SLOTS:
         want = on and name(n) in ok
         rel = st.get(sr_name(n))
         if want and (not rel or rel["state"] != "running"):
+            if not ready:
+                continue
             if rel:
                 run(["docker", "rm", "-f", sr_name(n)], timeout=60)
             rc, out = run(sr_args(p, n), timeout=120)
@@ -3182,6 +3328,11 @@ def scheduler():
             idle = not running_job()
             if idle:
                 sr_sync(p)   # relays follow the nodes: started with a node, removed when it stops or is removed
+
+            # Once a day: is there a newer Session Router release? (only tells; a new one is pinned by a panel update)
+            if time.time() - max(last.get("srcheck", 0), sr_release().get("checked", 0)) >= 86400:
+                last["srcheck"] = time.time()
+                threading.Thread(target=sr_check_release, daemon=True).start()
 
             hc = int(p["schedule"]["health_check"] or 0)
             if hc and idle and time.time() - last.get("health", 0) >= hc * 60:

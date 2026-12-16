@@ -222,7 +222,7 @@ function header() {
     : con.length === run.length ? ["good", `${con.length}/${run.length}`, `Routing: all ${run.length} running nodes are connected to their Session Router relay.`]
     : ["warn", `${con.length}/${run.length}`, `${con.length} of ${run.length} running nodes are connected to their relay. A new relay takes a minute or two.`];
   const sw = `<button type="button" class="switch" role="switch" aria-checked="${on}" aria-label="Session Router" id="srSw" title="${on ? "Turn Session Router off" : "Turn Session Router on"}"><span></span></button>
-    <div title="${esc(tip)}"><span class="srlabel">Session Router</span><span class="srstate"><i class="dot ${cls}"></i>${esc(text)}</span></div>`;
+    <div title="${esc(tip)}"><span class="srlabel">Session Router${S.session_router.version ? ` ${esc(S.session_router.version)}` : ""}</span><span class="srstate"><i class="dot ${cls}"></i>${esc(text)}</span></div>`;
   if ($("sr").innerHTML !== sw) $("sr").innerHTML = sw;
   /* Alerts: red count = problems right now (decommissioned, deregistered); amber = alerts in the last 24 hours. */
   const a = S.alerts || {now: 0, recent: 0}, acls = a.now ? "bad" : a.recent ? "warn" : "";
